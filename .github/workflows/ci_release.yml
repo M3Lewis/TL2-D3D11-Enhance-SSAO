@@ -1,10 +1,7 @@
 name: CI & Protected Release Build
 
 on:
-  push:
-    branches: [ master ]
-  pull_request:
-    branches: [ master ]
+  # Why NOT: do not add push/pull_request triggers — user wants CI & Release to run only on manual workflow_dispatch.
   workflow_dispatch:
     inputs:
       publish_release:

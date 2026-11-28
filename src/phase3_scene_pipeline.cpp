@@ -33,6 +33,8 @@ constexpr uintptr_t kRvaGetOrCreateSamplerState = 0x11240;
 constexpr uintptr_t kRvaGetFixedFuncShaderSource = 0x352B0;
 constexpr uintptr_t kRvaSetFixedFuncParams = 0x37ED0;
 constexpr uintptr_t kRvaRenderBindSrvs = 0x179FF;
+constexpr uintptr_t kRvaRenderDrawIndexed = 0x17BC7;
+constexpr uintptr_t kRvaRenderDraw = 0x17D27;
 
 // Exported symbols in OgreMain.dll (resolved dynamically via GetProcAddress)
 constexpr char kSymSceneMgrSetPass[] =
@@ -77,6 +79,22 @@ constexpr uint8_t kScanSetFfParams[24] = {
     0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0x88, 0xFE, 0xFF};
 constexpr uint8_t kExpectedRenderBindSrvs[16] = {
     0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x45, 0x33, 0xC9, 0x45, 0x33, 0xC0};
+constexpr uint8_t kExpectedRenderDrawIndexed[33] = {
+    0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00,
+    0x49, 0x8B, 0x54, 0x24, 0x10,
+    0x4D, 0x8B, 0x0C, 0x24,
+    0x48, 0x8B, 0x01,
+    0x45, 0x8B, 0x49, 0x20,
+    0x44, 0x8B, 0x42, 0x20,
+    0x8B, 0x52, 0x28,
+    0xFF, 0x50, 0x60};
+constexpr uint8_t kExpectedRenderDraw[24] = {
+    0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00,
+    0x49, 0x8B, 0x14, 0x24,
+    0x48, 0x8B, 0x01,
+    0x44, 0x8B, 0x42, 0x20,
+    0x8B, 0x52, 0x28,
+    0xFF, 0x50, 0x68};
 constexpr uint8_t kExpectedOgreLogMessage[16] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x70, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60};
 
@@ -289,6 +307,8 @@ Detour64 g_detour_ogre_log;
 Detour64 g_detour_get_shader_src;
 Detour64 g_detour_set_ff_params;
 RawPatch64 g_patch_render_bind_srvs;
+RawPatch64 g_patch_render_draw_indexed;
+RawPatch64 g_patch_render_draw;
 
 GetOrCreateSamplerStateFn g_orig_get_sampler = nullptr;
 SceneMgrSetPassFn g_orig_set_pass = nullptr;
@@ -2060,6 +2080,61 @@ bool InstallRenderBindSrvsStub(void* d3d11_base) {
         stub);
 }
 
+bool InstallRenderDrawStubs(void* d3d11_base) {
+    auto* indexed_target = static_cast<uint8_t*>(ResolveCodeTarget(
+        d3d11_base, kRvaRenderDrawIndexed, kExpectedRenderDrawIndexed, sizeof(kExpectedRenderDrawIndexed),
+        kExpectedRenderDrawIndexed, nullptr, sizeof(kExpectedRenderDrawIndexed)));
+    auto* draw_target = static_cast<uint8_t*>(ResolveCodeTarget(
+        d3d11_base, kRvaRenderDraw, kExpectedRenderDraw, sizeof(kExpectedRenderDraw),
+        kExpectedRenderDraw, nullptr, sizeof(kExpectedRenderDraw)));
+    if (!indexed_target || !draw_target) {
+        return false;
+    }
+
+    std::vector<uint8_t> indexed_stub = {
+        0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00,  // mov rcx, [r15+3D0h]
+        0x49, 0x8B, 0x54, 0x24, 0x10,              // mov rdx, [r12+10h]
+        0x4D, 0x8B, 0x0C, 0x24,                    // mov r9,  [r12]
+        0x45, 0x8B, 0x49, 0x20,                    // mov r9d, [r9+20h]
+        0x44, 0x8B, 0x42, 0x20,                    // mov r8d, [rdx+20h]
+        0x8B, 0x52, 0x28,                          // mov edx, [rdx+28h]
+        0x48, 0x83, 0xEC, 0x20,                    // sub rsp, 20h
+    };
+    AppendMovRaxImm64CallBytes(indexed_stub, reinterpret_cast<uint64_t>(&OnRenderSystemDrawIndexed));
+    const uint8_t post_call[4] = {0x48, 0x83, 0xC4, 0x20};  // add rsp, 20h
+    indexed_stub.insert(indexed_stub.end(), post_call, post_call + sizeof(post_call));
+    AppendAbsJmpBytes(indexed_stub, reinterpret_cast<uint64_t>(indexed_target + sizeof(kExpectedRenderDrawIndexed)));
+
+    if (!g_patch_render_draw_indexed.InstallJumpToAllocatedStub(
+            indexed_target,
+            kExpectedRenderDrawIndexed,
+            sizeof(kExpectedRenderDrawIndexed),
+            indexed_stub)) {
+        return false;
+    }
+
+    std::vector<uint8_t> draw_stub = {
+        0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00,  // mov rcx, [r15+3D0h]
+        0x49, 0x8B, 0x14, 0x24,                    // mov rdx, [r12]
+        0x44, 0x8B, 0x42, 0x20,                    // mov r8d, [rdx+20h]
+        0x8B, 0x52, 0x28,                          // mov edx, [rdx+28h]
+        0x48, 0x83, 0xEC, 0x20,                    // sub rsp, 20h
+    };
+    AppendMovRaxImm64CallBytes(draw_stub, reinterpret_cast<uint64_t>(&OnRenderSystemDraw));
+    draw_stub.insert(draw_stub.end(), post_call, post_call + sizeof(post_call));
+    AppendAbsJmpBytes(draw_stub, reinterpret_cast<uint64_t>(draw_target + sizeof(kExpectedRenderDraw)));
+
+    if (!g_patch_render_draw.InstallJumpToAllocatedStub(
+            draw_target,
+            kExpectedRenderDraw,
+            sizeof(kExpectedRenderDraw),
+            draw_stub)) {
+        g_patch_render_draw_indexed.Remove();
+        return false;
+    }
+    return true;
+}
+
 void ClearCompanionCache() {
     g_active_companion = {};
     ::AcquireSRWLockExclusive(&g_companion_lock);
@@ -2077,6 +2152,7 @@ const void* __fastcall HookSceneManagerSetPass(
     bool even_if_suppressed,
     bool shadow_derivation) {
     g_setpass_calls.fetch_add(1, std::memory_order_relaxed);
+    SetWaterPassActive(false);
     SetActiveExplicitPsForwardTarget(0);
     g_active_binding = {};
     g_active_companion = {};
@@ -2551,6 +2627,10 @@ bool InstallPhase3ScenePipeline(void* d3d11_base, void* ogre_main_base, Phase3Lo
     g_sampler_hooked.store(sampler_hook_ok, std::memory_order_relaxed);
 
     const bool srv_hook_ok = InstallRenderBindSrvsStub(d3d11_base);
+    const bool water_draw_ok = InstallRenderDrawStubs(d3d11_base);
+    if (!water_draw_ok && g_log) {
+        g_log("[RouteB][Phase3] WARNING: Failed inline patch on D3D11RenderSystem::_render draw calls; water SSR depth disabled.");
+    }
 
     bool set_pass_ok = false;
     if (ogre_exports_ok && shader_src_ok && set_ff_ok) {
@@ -2588,13 +2668,14 @@ bool InstallPhase3ScenePipeline(void* d3d11_base, void* ogre_main_base, Phase3Lo
     g_hooked.store(set_pass_ok, std::memory_order_relaxed);
     if (g_log) {
         g_log(
-            "[RouteB][Phase3] Scene pipeline status (setPass=%d ogreLog=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
+            "[RouteB][Phase3] Scene pipeline status (setPass=%d ogreLog=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d waterDraw=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
             set_pass_ok ? 1 : 0,
             ogre_log_ok ? 1 : 0,
             shader_src_ok ? 1 : 0,
             set_ff_ok ? 1 : 0,
             ff_manual_ok ? 1 : 0,
             srv_hook_ok ? 1 : 0,
+            water_draw_ok ? 1 : 0,
             sampler_hook_ok ? 1 : 0,
             g_toggles.diff_pass ? 1 : 0,
             g_toggles.skinned_diff ? 1 : 0,
@@ -2620,6 +2701,8 @@ void RemovePhase3ScenePipeline() {
 
     g_detour_get_sampler.Remove();
     g_orig_get_sampler = nullptr;
+    g_patch_render_draw.Remove();
+    g_patch_render_draw_indexed.Remove();
     g_patch_render_bind_srvs.Remove();
     g_active_soft_particle = {};
     g_last_bound_soft_particle_mode.store(0, std::memory_order_relaxed);

@@ -871,24 +871,6 @@ void ClearWaterDepthTargetForFrame(ID3D11DeviceContext* ctx) {
 
 namespace {
 
-typedef void (STDMETHODCALLTYPE *DrawIndexedFn)(
-    ID3D11DeviceContext* This,
-    UINT IndexCount,
-    UINT StartIndexLocation,
-    INT BaseVertexLocation);
-
-typedef void (STDMETHODCALLTYPE *DrawFn)(
-    ID3D11DeviceContext* This,
-    UINT VertexCount,
-    UINT StartVertexLocation);
-
-void* g_shadow_context_vtable[256] = {};
-void** g_orig_context_vtable = nullptr;
-ID3D11DeviceContext* g_hooked_context = nullptr;
-DrawIndexedFn g_orig_draw_indexed = nullptr;
-DrawFn g_orig_draw = nullptr;
-SRWLOCK g_draw_hook_lock = SRWLOCK_INIT;
-
 thread_local bool t_replaying = false;
 
 bool CanReplayWaterDraw(
@@ -973,23 +955,20 @@ bool CanReplayWaterDraw(
     return true;
 }
 
-void ReplayWaterDrawIndexed(
-    ID3D11DeviceContext* ctx,
-    UINT IndexCount,
-    UINT StartIndexLocation,
-    INT BaseVertexLocation)
-{
-    if (t_replaying || !g_orig_draw_indexed) return;
+template <typename IssueDrawFn>
+void ReplayWaterDrawCommon(ID3D11DeviceContext* ctx, IssueDrawFn&& issue_draw) {
+    if (t_replaying || !ctx) {
+        return;
+    }
     if (!IsP2SsrEnabled() || IsMainMenuActive() || !g_world_water_capture_open.load(std::memory_order_relaxed)) {
         return;
     }
-    t_replaying = true;
-
     if (!g_st.water_depth_rtv || !g_st.ds_water_depth_readonly || !g_st.ps_write_water_depth ||
         g_st.water_depth_w == 0 || g_st.water_depth_h == 0) {
-        t_replaying = false;
         return;
     }
+
+    t_replaying = true;
 
     ID3D11RenderTargetView* prev_rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
     ID3D11DepthStencilView* prev_dsv = nullptr;
@@ -1004,13 +983,17 @@ void ReplayWaterDrawIndexed(
     UINT prev_stencil_ref = 0;
     ctx->OMGetDepthStencilState(&prev_dss, &prev_stencil_ref);
 
-    if (!CanReplayWaterDraw(prev_rtvs[0], prev_dsv, prev_blend, prev_dss)) {
+    auto release_base_state = [&]() {
         for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
             SafeRelease(prev_rtvs[i]);
         }
         SafeRelease(prev_dsv);
         SafeRelease(prev_blend);
         SafeRelease(prev_dss);
+    };
+
+    if (!CanReplayWaterDraw(prev_rtvs[0], prev_dsv, prev_blend, prev_dss)) {
+        release_base_state();
         t_replaying = false;
         return;
     }
@@ -1023,47 +1006,25 @@ void ReplayWaterDrawIndexed(
 
     ctx->OMSetRenderTargets(1, &g_st.water_depth_rtv, prev_dsv);
 
-    // Lock 5: Verify that OMSetRenderTargets actually bound water_depth_rtv
+    // Lock 5: Verify that OMSetRenderTargets actually bound water_depth_rtv.
     ID3D11RenderTargetView* verify_rtv = nullptr;
     ctx->OMGetRenderTargets(1, &verify_rtv, nullptr);
-    if (verify_rtv != g_st.water_depth_rtv) {
-        SafeRelease(verify_rtv);
-        ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prev_rtvs, prev_dsv);
-        ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
-        ctx->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
-        for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-            SafeRelease(prev_rtvs[i]);
-        }
-        SafeRelease(prev_dsv);
-        SafeRelease(prev_blend);
-        SafeRelease(prev_dss);
-        SafeRelease(prev_ps);
-        for (UINT i = 0; i < prev_num_instances; ++i) {
-            SafeRelease(prev_class_inst[i]);
-        }
-        t_replaying = false;
-        return;
-    }
+    const bool rtv_bound = (verify_rtv == g_st.water_depth_rtv);
     SafeRelease(verify_rtv);
-    g_water_funnel_bind_ok.fetch_add(1, std::memory_order_relaxed);
-
-    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-    ctx->OMSetDepthStencilState(g_st.ds_water_depth_readonly, 0);
-    ctx->PSSetShader(g_st.ps_write_water_depth, nullptr, 0);
-
-    g_orig_draw_indexed(ctx, IndexCount, StartIndexLocation, BaseVertexLocation);
+    if (rtv_bound) {
+        g_water_funnel_bind_ok.fetch_add(1, std::memory_order_relaxed);
+        ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        ctx->OMSetDepthStencilState(g_st.ds_water_depth_readonly, 0);
+        ctx->PSSetShader(g_st.ps_write_water_depth, nullptr, 0);
+        issue_draw(ctx);
+        ctx->PSSetShader(prev_ps, prev_class_inst, prev_num_instances);
+    }
 
     ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prev_rtvs, prev_dsv);
     ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
     ctx->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
-    ctx->PSSetShader(prev_ps, prev_class_inst, prev_num_instances);
 
-    for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-        SafeRelease(prev_rtvs[i]);
-    }
-    SafeRelease(prev_dsv);
-    SafeRelease(prev_blend);
-    SafeRelease(prev_dss);
+    release_base_state();
     SafeRelease(prev_ps);
     for (UINT i = 0; i < prev_num_instances; ++i) {
         SafeRelease(prev_class_inst[i]);
@@ -1072,113 +1033,12 @@ void ReplayWaterDrawIndexed(
     t_replaying = false;
 }
 
-void ReplayWaterDraw(
-    ID3D11DeviceContext* ctx,
-    UINT VertexCount,
-    UINT StartVertexLocation)
-{
-    if (t_replaying || !g_orig_draw) return;
-    if (!IsP2SsrEnabled() || IsMainMenuActive() || !g_world_water_capture_open.load(std::memory_order_relaxed)) {
+template <typename IssueDrawFn>
+void HandleRenderSystemWaterDraw(ID3D11DeviceContext* ctx, IssueDrawFn&& issue_draw) {
+    if (!ctx) {
         return;
     }
-    t_replaying = true;
-
-    if (!g_st.water_depth_rtv || !g_st.ds_water_depth_readonly || !g_st.ps_write_water_depth ||
-        g_st.water_depth_w == 0 || g_st.water_depth_h == 0) {
-        t_replaying = false;
-        return;
-    }
-
-    ID3D11RenderTargetView* prev_rtvs[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
-    ID3D11DepthStencilView* prev_dsv = nullptr;
-    ctx->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prev_rtvs, &prev_dsv);
-
-    ID3D11BlendState* prev_blend = nullptr;
-    FLOAT prev_blend_factor[4] = {};
-    UINT prev_sample_mask = 0xFFFFFFFF;
-    ctx->OMGetBlendState(&prev_blend, prev_blend_factor, &prev_sample_mask);
-
-    ID3D11DepthStencilState* prev_dss = nullptr;
-    UINT prev_stencil_ref = 0;
-    ctx->OMGetDepthStencilState(&prev_dss, &prev_stencil_ref);
-
-    if (!CanReplayWaterDraw(prev_rtvs[0], prev_dsv, prev_blend, prev_dss)) {
-        for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-            SafeRelease(prev_rtvs[i]);
-        }
-        SafeRelease(prev_dsv);
-        SafeRelease(prev_blend);
-        SafeRelease(prev_dss);
-        t_replaying = false;
-        return;
-    }
-    g_water_funnel_can_replay.fetch_add(1, std::memory_order_relaxed);
-
-    ID3D11PixelShader* prev_ps = nullptr;
-    ID3D11ClassInstance* prev_class_inst[256] = {};
-    UINT prev_num_instances = 256;
-    ctx->PSGetShader(&prev_ps, prev_class_inst, &prev_num_instances);
-
-    ctx->OMSetRenderTargets(1, &g_st.water_depth_rtv, prev_dsv);
-
-    // Lock 5: Verify that OMSetRenderTargets actually bound water_depth_rtv
-    ID3D11RenderTargetView* verify_rtv = nullptr;
-    ctx->OMGetRenderTargets(1, &verify_rtv, nullptr);
-    if (verify_rtv != g_st.water_depth_rtv) {
-        SafeRelease(verify_rtv);
-        ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prev_rtvs, prev_dsv);
-        ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
-        ctx->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
-        for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-            SafeRelease(prev_rtvs[i]);
-        }
-        SafeRelease(prev_dsv);
-        SafeRelease(prev_blend);
-        SafeRelease(prev_dss);
-        SafeRelease(prev_ps);
-        for (UINT i = 0; i < prev_num_instances; ++i) {
-            SafeRelease(prev_class_inst[i]);
-        }
-        t_replaying = false;
-        return;
-    }
-    SafeRelease(verify_rtv);
-    g_water_funnel_bind_ok.fetch_add(1, std::memory_order_relaxed);
-
-    ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-    ctx->OMSetDepthStencilState(g_st.ds_water_depth_readonly, 0);
-    ctx->PSSetShader(g_st.ps_write_water_depth, nullptr, 0);
-
-    g_orig_draw(ctx, VertexCount, StartVertexLocation);
-
-    ctx->OMSetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, prev_rtvs, prev_dsv);
-    ctx->OMSetBlendState(prev_blend, prev_blend_factor, prev_sample_mask);
-    ctx->OMSetDepthStencilState(prev_dss, prev_stencil_ref);
-    ctx->PSSetShader(prev_ps, prev_class_inst, prev_num_instances);
-
-    for (UINT i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
-        SafeRelease(prev_rtvs[i]);
-    }
-    SafeRelease(prev_dsv);
-    SafeRelease(prev_blend);
-    SafeRelease(prev_dss);
-    SafeRelease(prev_ps);
-    for (UINT i = 0; i < prev_num_instances; ++i) {
-        SafeRelease(prev_class_inst[i]);
-    }
-
-    t_replaying = false;
-}
-
-void STDMETHODCALLTYPE HookedDrawIndexed(
-    ID3D11DeviceContext* ctx,
-    UINT IndexCount,
-    UINT StartIndexLocation,
-    INT BaseVertexLocation)
-{
-    if (g_orig_draw_indexed) {
-        g_orig_draw_indexed(ctx, IndexCount, StartIndexLocation, BaseVertexLocation);
-    }
+    issue_draw(ctx);
     if (!g_water_pass_active.load(std::memory_order_relaxed)) {
         return;
     }
@@ -1189,92 +1049,31 @@ void STDMETHODCALLTYPE HookedDrawIndexed(
         return;
     }
     g_water_funnel_gate_open.fetch_add(1, std::memory_order_relaxed);
-    ReplayWaterDrawIndexed(ctx, IndexCount, StartIndexLocation, BaseVertexLocation);
-}
-
-void STDMETHODCALLTYPE HookedDraw(
-    ID3D11DeviceContext* ctx,
-    UINT VertexCount,
-    UINT StartVertexLocation)
-{
-    if (g_orig_draw) {
-        g_orig_draw(ctx, VertexCount, StartVertexLocation);
-    }
-    if (!g_water_pass_active.load(std::memory_order_relaxed)) {
-        return;
-    }
-    g_water_funnel_draw_active.fetch_add(1, std::memory_order_relaxed);
-    if (!IsP2SsrEnabled() ||
-        !g_world_water_capture_open.load(std::memory_order_relaxed) ||
-        IsMainMenuActive()) {
-        return;
-    }
-    g_water_funnel_gate_open.fetch_add(1, std::memory_order_relaxed);
-    ReplayWaterDraw(ctx, VertexCount, StartVertexLocation);
+    ReplayWaterDrawCommon(ctx, issue_draw);
 }
 
 }  // namespace
 
-void EnsureContextDrawHooked(ID3D11DeviceContext* ctx) {
-    if (!ctx) return;
-    if (IsMainMenuActive() || !IsP2SsrEnabled()) {
-        RemoveContextDrawHook();
-        return;
-    }
-    ::AcquireSRWLockExclusive(&g_draw_hook_lock);
-    if (g_hooked_context == ctx) {
-        ::ReleaseSRWLockExclusive(&g_draw_hook_lock);
-        return;
-    }
-    if (g_hooked_context && g_hooked_context != ctx) {
-        if (g_orig_context_vtable) {
-            *reinterpret_cast<void***>(g_hooked_context) = g_orig_context_vtable;
-        }
-        g_hooked_context = nullptr;
-        g_orig_context_vtable = nullptr;
-        g_orig_draw_indexed = nullptr;
-        g_orig_draw = nullptr;
-    }
-
-    void** vtbl = *reinterpret_cast<void***>(ctx);
-    if (!vtbl || vtbl == g_shadow_context_vtable) {
-        ::ReleaseSRWLockExclusive(&g_draw_hook_lock);
-        return;
-    }
-
-    size_t copy_count = 115;
-    MEMORY_BASIC_INFORMATION mbi{};
-    if (::VirtualQuery(vtbl, &mbi, sizeof(mbi)) == sizeof(mbi)) {
-        const uintptr_t page_end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-        const uintptr_t max_bytes = page_end - reinterpret_cast<uintptr_t>(vtbl);
-        const size_t max_ptrs = max_bytes / sizeof(void*);
-        copy_count = (std::min)(static_cast<size_t>(256), (std::max)(static_cast<size_t>(115), max_ptrs));
-    }
-
-    std::memcpy(g_shadow_context_vtable, vtbl, copy_count * sizeof(void*));
-    g_orig_context_vtable = vtbl;
-    g_orig_draw_indexed = reinterpret_cast<DrawIndexedFn>(vtbl[12]);
-    g_orig_draw = reinterpret_cast<DrawFn>(vtbl[13]);
-
-    g_shadow_context_vtable[12] = reinterpret_cast<void*>(&HookedDrawIndexed);
-    g_shadow_context_vtable[13] = reinterpret_cast<void*>(&HookedDraw);
-
-    *reinterpret_cast<void***>(ctx) = g_shadow_context_vtable;
-    g_hooked_context = ctx;
-
-    ::ReleaseSRWLockExclusive(&g_draw_hook_lock);
+// Why NOT: do not replace ID3D11DeviceContext's vtable (*ctx = shadow) — overwriting the live
+// context vtable triggers a diagonal white-line artifact on AMD/overlay even when replay is off;
+// intercept D3D11RenderSystem::_render's DrawIndexed/Draw sites directly instead.
+void __fastcall OnRenderSystemDrawIndexed(
+    ID3D11DeviceContext* ctx,
+    UINT index_count,
+    UINT start_index_location,
+    INT base_vertex_location) {
+    HandleRenderSystemWaterDraw(ctx, [=](ID3D11DeviceContext* c) {
+        c->DrawIndexed(index_count, start_index_location, base_vertex_location);
+    });
 }
 
-void RemoveContextDrawHook() {
-    ::AcquireSRWLockExclusive(&g_draw_hook_lock);
-    if (g_hooked_context && g_orig_context_vtable) {
-        *reinterpret_cast<void***>(g_hooked_context) = g_orig_context_vtable;
-    }
-    g_hooked_context = nullptr;
-    g_orig_context_vtable = nullptr;
-    g_orig_draw_indexed = nullptr;
-    g_orig_draw = nullptr;
-    ::ReleaseSRWLockExclusive(&g_draw_hook_lock);
+void __fastcall OnRenderSystemDraw(
+    ID3D11DeviceContext* ctx,
+    UINT vertex_count,
+    UINT start_vertex_location) {
+    HandleRenderSystemWaterDraw(ctx, [=](ID3D11DeviceContext* c) {
+        c->Draw(vertex_count, start_vertex_location);
+    });
 }
 
 bool EnsureBenchQueries(ID3D11Device* dev) {

@@ -830,7 +830,8 @@ void TryDispatchPostWorldForFrame(ActiveSceneFrame& frame) {
     const bool ao_on = g_ao_runtime_enabled.load(std::memory_order_relaxed);
     const int dbg_mode = ao_on ? g_ao_debug_mode.load(std::memory_order_relaxed) : -1;
     const bool is_menu = IsMainMenuActive();
-    const bool ssr_on = (!is_menu && dbg_mode <= 0) && g_p2_ssr_enabled.load(std::memory_order_relaxed);
+    const bool ssr_on = (!is_menu && dbg_mode <= 0) &&
+                        g_p2_ssr_enabled.load(std::memory_order_relaxed);
     const int lut_preset = (dbg_mode <= 0) ? g_p2_lut_preset.load(std::memory_order_relaxed) : 0;
     if (!ssr_on && lut_preset <= 0) {
         return;
@@ -1093,9 +1094,6 @@ void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
     if (IsMainMenuActive()) {
         UpdateRainWetnessPerFrame();
     }
-    if (IsMainMenuActive() || !IsP2SsrEnabled()) {
-        RemoveContextDrawHook();
-    }
     if (g_swap_hooked.load(std::memory_order_acquire)) {
         HWND rw_hwnd = nullptr;
         if (rw) {
@@ -1339,13 +1337,7 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
                 }
                 SafeRelease(dev);
             }
-            if (can_capture_water) {
-                ClearWaterDepthTargetForFrame(ctx);
-                EnsureContextDrawHooked(ctx);
-            } else {
-                ClearWaterDepthTargetForFrame(ctx);
-                RemoveContextDrawHook();
-            }
+            ClearWaterDepthTargetForFrame(ctx);
             SafeRelease(ctx);
         }
 
@@ -1703,7 +1695,6 @@ void RemoveRenderPipeline() {
     g_toast_expire_tick_ms.store(0, std::memory_order_relaxed);
     ShutdownConfigPanel();
     RemoveRenderWindowSwapBuffersHook();
-    RemoveContextDrawHook();
     SetWaterPassActive(false);
     SetWorldWaterCaptureOpen(false);
     SetMainSceneRtv(nullptr);

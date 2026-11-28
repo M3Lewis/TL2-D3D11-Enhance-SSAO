@@ -381,8 +381,15 @@ extern std::atomic<uint64_t> g_water_funnel_draw_active;
 extern std::atomic<uint64_t> g_water_funnel_gate_open;
 extern std::atomic<uint64_t> g_water_funnel_can_replay;
 extern std::atomic<uint64_t> g_water_funnel_bind_ok;
-void EnsureContextDrawHooked(ID3D11DeviceContext* ctx);
-void RemoveContextDrawHook();
+void __fastcall OnRenderSystemDrawIndexed(
+    ID3D11DeviceContext* ctx,
+    UINT index_count,
+    UINT start_index_location,
+    INT base_vertex_location);
+void __fastcall OnRenderSystemDraw(
+    ID3D11DeviceContext* ctx,
+    UINT vertex_count,
+    UINT start_vertex_location);
 bool EnsureP2CopyTarget(ID3D11Device* dev, uint32_t width, uint32_t height, DXGI_FORMAT fmt);
 bool CopyRtvTextureToP2Copy(
     ID3D11Device* dev,

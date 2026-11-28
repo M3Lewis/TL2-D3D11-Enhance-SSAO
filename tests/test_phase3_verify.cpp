@@ -29,6 +29,8 @@ constexpr uintptr_t kRvaSetFixedFuncParams = 0x37ED0U;
 constexpr uintptr_t kRvaGetFfShaderPrograms = 0x32480U;
 constexpr uintptr_t kRvaGenLayerBlendOp = 0x33580U;
 constexpr uintptr_t kRvaGenLayerBlendOperand = 0x34F10U;
+constexpr uintptr_t kRvaRenderDrawIndexed = 0x17BC7U;
+constexpr uintptr_t kRvaRenderDraw = 0x17D27U;
 
 constexpr uint8_t kExpectedGetSamplerState[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x20};
@@ -46,6 +48,10 @@ constexpr uint8_t kExpectedGenBlendOp[14] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x20, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
 constexpr uint8_t kExpectedGenBlendOperand[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x20, 0x48, 0x89, 0x4C, 0x24, 0x08};
+constexpr uint8_t kExpectedRenderDrawIndexed[16] = {
+    0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00, 0x49, 0x8B, 0x54, 0x24, 0x10, 0x4D, 0x8B, 0x0C, 0x24};
+constexpr uint8_t kExpectedRenderDraw[14] = {
+    0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00, 0x49, 0x8B, 0x14, 0x24, 0x48, 0x8B, 0x01};
 
 std::string ReadWholeLog(const char* path) {
     std::ifstream ifs(path, std::ios::binary);
@@ -594,6 +600,8 @@ int main() {
     const auto* p_getprog = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGetFfShaderPrograms);
     const auto* p_blendop = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGenLayerBlendOp);
     const auto* p_operand = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGenLayerBlendOperand);
+    const auto* p_draw_indexed = reinterpret_cast<const uint8_t*>(d3d_base + kRvaRenderDrawIndexed);
+    const auto* p_draw = reinterpret_cast<const uint8_t*>(d3d_base + kRvaRenderDraw);
 
     if (std::memcmp(p_sampler, kExpectedGetSamplerState, sizeof(kExpectedGetSamplerState)) != 0 ||
         std::memcmp(p_setpass, kExpectedSetPass, sizeof(kExpectedSetPass)) != 0 ||
@@ -602,7 +610,9 @@ int main() {
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
         std::memcmp(p_blendop, kExpectedGenBlendOp, sizeof(kExpectedGenBlendOp)) != 0 ||
-        std::memcmp(p_operand, kExpectedGenBlendOperand, sizeof(kExpectedGenBlendOperand)) != 0) {
+        std::memcmp(p_operand, kExpectedGenBlendOperand, sizeof(kExpectedGenBlendOperand)) != 0 ||
+        std::memcmp(p_draw_indexed, kExpectedRenderDrawIndexed, sizeof(kExpectedRenderDrawIndexed)) != 0 ||
+        std::memcmp(p_draw, kExpectedRenderDraw, sizeof(kExpectedRenderDraw)) != 0) {
         std::printf("FAILED pre-hook prologue signature mismatch on OgreMain/D3D11\n");
         return 2;
     }
@@ -616,7 +626,9 @@ int main() {
         *reinterpret_cast<const uint16_t*>(p_setff) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_getprog) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_blendop) != 0x25FF ||
-        *reinterpret_cast<const uint16_t*>(p_operand) != 0x25FF) {
+        *reinterpret_cast<const uint16_t*>(p_operand) != 0x25FF ||
+        *reinterpret_cast<const uint16_t*>(p_draw_indexed) != 0x25FF ||
+        *reinterpret_cast<const uint16_t*>(p_draw) != 0x25FF) {
         std::printf("FAILED Phase 3 / FFManual hook prologues were not patched with FF 25 jmp\n");
         stop_fn();
         return 3;
@@ -654,7 +666,9 @@ int main() {
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
         std::memcmp(p_blendop, kExpectedGenBlendOp, sizeof(kExpectedGenBlendOp)) != 0 ||
-        std::memcmp(p_operand, kExpectedGenBlendOperand, sizeof(kExpectedGenBlendOperand)) != 0) {
+        std::memcmp(p_operand, kExpectedGenBlendOperand, sizeof(kExpectedGenBlendOperand)) != 0 ||
+        std::memcmp(p_draw_indexed, kExpectedRenderDrawIndexed, sizeof(kExpectedRenderDrawIndexed)) != 0 ||
+        std::memcmp(p_draw, kExpectedRenderDraw, sizeof(kExpectedRenderDraw)) != 0) {
         std::printf("FAILED clean unhook restoration of Phase 3 / FFManual prologues\n");
         return 4;
     }
@@ -662,6 +676,7 @@ int main() {
     const std::string log = ReadWholeLog("TL2_RouteB_D3D11.log");
     if (log.find("scene_p3=ON") == std::string::npos ||
         log.find("ogreLog=1") == std::string::npos ||
+        log.find("waterDraw=1") == std::string::npos ||
         log.find("samplerAF=1") == std::string::npos ||
         log.find("[RouteB][Phase3][Stats] Scene hooked=1 samplerHook=1") == std::string::npos ||
         log.find("vsVColFix=") == std::string::npos ||

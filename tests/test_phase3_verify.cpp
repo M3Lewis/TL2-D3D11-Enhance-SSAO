@@ -3,6 +3,8 @@
 #include <d3dcommon.h>
 #include <d3d11shader.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -20,6 +22,8 @@ using GenLayerBlendOpFn = std::string*(__fastcall*)(std::string* out, const rout
 constexpr uintptr_t kRvaGetOrCreateSamplerState = 0x11240U;
 constexpr char kSymSetPass[] =
     "?_setPass@SceneManager@Ogre@@UEAAPEBVPass@2@PEBV32@_N1@Z";
+constexpr char kSymOgreLogMessage[] =
+    "?logMessage@Log@Ogre@@QEAAXAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@W4LogMessageLevel@2@_N@Z";
 constexpr uintptr_t kRvaGetFixedFuncSrc = 0x352B0U;
 constexpr uintptr_t kRvaSetFixedFuncParams = 0x37ED0U;
 constexpr uintptr_t kRvaGetFfShaderPrograms = 0x32480U;
@@ -30,6 +34,8 @@ constexpr uint8_t kExpectedGetSamplerState[16] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x7C, 0x24, 0x18, 0x41, 0x56, 0x48, 0x83, 0xEC, 0x20};
 constexpr uint8_t kExpectedSetPass[14] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
+constexpr uint8_t kExpectedOgreLogMessage[16] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x70, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60};
 constexpr uint8_t kExpectedGetShaderSrc[14] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x50, 0x10, 0x55, 0x56, 0x57};
 constexpr uint8_t kExpectedSetFfParams[14] = {
@@ -298,12 +304,254 @@ bool TestSoftParticleShaderPatching() {
     return true;
 }
 
+bool TestDerivativeCurvatureAndSpecularAaMath() {
+    struct Vec3 {
+        float x, y, z;
+    };
+    auto dot3 = [](Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto smoothstep = [](float e0, float e1, float x) {
+        const float t = (std::clamp)((x - e0) / (std::max)(e1 - e0, 1e-6f), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    auto eval_curv = [&](Vec3 N, Vec3 V, Vec3 dNdx, Vec3 dNdy, Vec3 dPdx, Vec3 dPdy,
+                         float& out_convex, float& out_concave, float& out_rough2) {
+        out_convex = 0.0f;
+        out_concave = 0.0f;
+        const float normal_var = dot3(dNdx, dNdx) + dot3(dNdy, dNdy);
+        out_rough2 = (std::min)(normal_var * 0.45f, 0.16f);
+
+        const float dp_x2 = dot3(dPdx, dPdx);
+        const float dp_y2 = dot3(dPdy, dPdy);
+        float kappa = 0.0f;
+        float dist_fade = 1.0f;
+        if (dp_x2 > 1e-8f || dp_y2 > 1e-8f) {
+            const float kx = (dp_x2 > 1e-8f) ? (dot3(dNdx, dPdx) / (std::max)(dp_x2, 0.00004f)) : 0.0f;
+            const float ky = (dp_y2 > 1e-8f) ? (dot3(dNdy, dPdy) / (std::max)(dp_y2, 0.00004f)) : 0.0f;
+            kappa = kx + ky;
+            const float pix_span = std::sqrt((std::max)(dp_x2, dp_y2));
+            dist_fade = 1.0f - smoothstep(0.22f, 0.75f, pix_span);
+        } else {
+            kappa = (dNdx.x - dNdy.y) * 65.0f;
+        }
+        const float view_gate = smoothstep(0.05f, 0.22f, (std::clamp)(dot3(N, V), 0.0f, 1.0f));
+        const float weight = view_gate * dist_fade;
+        if (kappa > 0.0f) {
+            const float gated = (std::max)(kappa - 5.5f, 0.0f);
+            const float soft_mag = (gated * 0.055f) / (1.0f + gated * 0.055f);
+            out_convex = (soft_mag * soft_mag) * weight;
+        } else {
+            const float gated = (std::max)(-kappa - 2.0f, 0.0f);
+            const float soft_mag = (gated * 0.12f) / (1.0f + gated * 0.12f);
+            out_concave = soft_mag * weight;
+        }
+    };
+    auto eval_ggx = [](float ndh, float smoothness, float geom_rough2) {
+        const float alpha = 0.48f + (0.10f - 0.48f) * smoothness;
+        const float alpha2 = alpha * alpha;
+        const float eff_alpha2 = (std::min)(alpha2 + geom_rough2, 0.64f);
+        const float denom = ndh * ndh * (eff_alpha2 - 1.0f) + 1.0f;
+        const float ratio = eff_alpha2 / (std::max)(denom, 1e-4f);
+        const float energy_atten = alpha2 / (std::max)(eff_alpha2, 1e-4f);
+        return ratio * ratio * energy_atten;
+    };
+
+    const Vec3 kN{0.0f, 0.0f, 1.0f};
+    const Vec3 kV{0.0f, 0.0f, 1.0f};
+    // D3D11 screen space: +x -> view +X, +y -> view -Y (2cm pixel footprint at ~22m camera dist)
+    const Vec3 kDpX{0.02f, 0.0f, 0.0f};
+    const Vec3 kDpY{0.0f, -0.02f, 0.0f};
+
+    // 1. Flat surface, broad tree/rock (R=0.25m, kappa=4 m^-1 < 5.5 deadzone) & smooth character limb (R=0.25m sphere, kappa=8 m^-1)
+    {
+        float cv = 0.0f, cc = 0.0f, r2 = 0.0f;
+        eval_curv(kN, kV, {0, 0, 0}, {0, 0, 0}, kDpX, kDpY, cv, cc, r2);
+        if (cv != 0.0f || cc != 0.0f || r2 != 0.0f) {
+            std::printf("FAILED curvature flat-plane invariance: cv=%.4f cc=%.4f r2=%.4f\n", cv, cc, r2);
+            return false;
+        }
+        eval_curv(kN, kV, {0.08f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, kDpX, kDpY, cv, cc, r2);
+        if (cv != 0.0f || cc != 0.0f) {
+            std::printf("FAILED broad cylinder deadzone (kappa=4 < 5.5): cv=%.4f cc=%.4f\n", cv, cc);
+            return false;
+        }
+        // Regression guard against full-model whitening: rounded hood/pauldron (R=0.25m sphere, kappa=8 m^-1) stays < 3%
+        eval_curv(kN, kV, {0.08f, 0.0f, 0.0f}, {0.0f, -0.08f, 0.0f}, kDpX, kDpY, cv, cc, r2);
+        if (cv > 0.03f || cc != 0.0f) {
+            std::printf("FAILED rounded-body anti-whitening guard (kappa=8): cv=%.4f cc=%.4f\n", cv, cc);
+            return false;
+        }
+    }
+
+    // 2. Tight 3D bevel ridge (R=0.05m sphere, kappa=40 m^-1) + resolution invariance
+    {
+        float cv_1080 = 0.0f, cc_1080 = 0.0f, r2_1080 = 0.0f;
+        float cv_4k = 0.0f, cc_4k = 0.0f, r2_4k = 0.0f;
+        eval_curv(kN, kV, {0.40f, 0.0f, 0.0f}, {0.0f, -0.40f, 0.0f}, kDpX, kDpY, cv_1080, cc_1080, r2_1080);
+        // At higher resolution (1cm footprint, dN scales proportionally), kappa remains identical!
+        eval_curv(kN, kV, {0.20f, 0.0f, 0.0f}, {0.0f, -0.20f, 0.0f}, {0.01f, 0, 0}, {0, -0.01f, 0}, cv_4k, cc_4k, r2_4k);
+        if (cv_1080 < 0.35f || cv_1080 > 0.55f || cc_1080 != 0.0f || std::fabs(cv_1080 - cv_4k) > 1e-3f) {
+            std::printf("FAILED sharp convex bevel & resolution invariance: cv1080=%.4f cv4k=%.4f cc=%.4f\n",
+                        cv_1080, cv_4k, cc_1080);
+            return false;
+        }
+    }
+
+    // 3. Concave armor seam / inner wall corner (kappa=-8 m^-1): gentler 2.0 m^-1 deadzone triggers clearly
+    {
+        float cv = 0.0f, cc = 0.0f, r2 = 0.0f;
+        eval_curv(kN, kV, {-0.08f, 0.0f, 0.0f}, {0.0f, 0.08f, 0.0f}, kDpX, kDpY, cv, cc, r2);
+        if (cc < 0.35f || cc > 0.50f || cv != 0.0f) {
+            std::printf("FAILED concave seam sign/magnitude: cv=%.4f cc=%.4f\n", cv, cc);
+            return false;
+        }
+    }
+
+    // 4. Hard-edge / extreme curvature soft-saturation clamp & fallback without cameraPos (dP==0)
+    {
+        float cv_huge = 0.0f, cc_huge = 0.0f, r2_huge = 0.0f;
+        eval_curv(kN, kV, {1.414f, 0.0f, 0.0f}, {0.0f, -1.414f, 0.0f}, kDpX, kDpY, cv_huge, cc_huge, r2_huge);
+        if (cv_huge >= 1.0f || cv_huge < 0.70f || r2_huge > 0.1601f) {
+            std::printf("FAILED extreme curvature soft saturation clamp: cvHuge=%.4f r2Huge=%.4f\n",
+                        cv_huge, r2_huge);
+            return false;
+        }
+        float cv_fb = 0.0f, cc_fb = 0.0f, r2_fb = 0.0f;
+        eval_curv(kN, kV, {0.35f, 0.0f, 0.0f}, {0.0f, -0.35f, 0.0f}, {0, 0, 0}, {0, 0, 0}, cv_fb, cc_fb, r2_fb);
+        if (cv_fb < 0.40f || cc_fb != 0.0f) {
+            std::printf("FAILED screen-space fallback when dP==0: cvFb=%.4f ccFb=%.4f\n", cv_fb, cc_fb);
+            return false;
+        }
+    }
+
+    // 5. Outer silhouette grazing guard (NdotV = 0.03): curvature suppressed so Direction A Ink owns silhouettes
+    {
+        float cv = 0.0f, cc = 0.0f, r2 = 0.0f;
+        const Vec3 grazing_n{0.9995f, 0.0f, 0.03f};
+        eval_curv(grazing_n, kV, {0.15f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, kDpX, kDpY, cv, cc, r2);
+        if (cv > 1e-4f || cc > 1e-4f) {
+            std::printf("FAILED silhouette grazing guard: cv=%.4f cc=%.4f\n", cv, cc);
+            return false;
+        }
+    }
+
+    // 6. Energy-preserving Geometric Specular AA: flat surface matches legacy GGX; high variance lowers peak
+    {
+        const float peak_flat = eval_ggx(1.0f, 0.85f, 0.0f);
+        const float peak_aa = eval_ggx(1.0f, 0.85f, 0.08f);
+        if (std::fabs(peak_flat - 1.0f) > 1e-4f || peak_aa >= peak_flat * 0.45f || peak_aa <= 0.05f) {
+            std::printf("FAILED energy-preserving Specular AA peak attenuation: flat=%.4f aa=%.4f\n",
+                        peak_flat, peak_aa);
+            return false;
+        }
+    }
+
+    // 7. Authoritative Ogre::Log layout-path main-menu detector & 2-present level warmup guard
+    //    (covers ALL 4 Acts' randomized main menus including textureless MAINMENU_TOWN4, plus fallback)
+    {
+        using routeb::ActiveLayoutKind;
+        constexpr uintptr_t kSameLvl = 0x10001000ULL;
+        constexpr uintptr_t kGameLvl = 0x20002000ULL;
+
+        if (routeb::ClassifyOgreLayoutLogMessage("Unrelated log line") != ActiveLayoutKind::Unknown ||
+            routeb::ClassifyOgreLayoutLogMessage("Logging level template data for media/layouts/act1_town/town1_rules.template") != ActiveLayoutKind::Unknown ||
+            routeb::ClassifyOgreLayoutLogMessage("Layout Chunk 0 has path MEDIA/LAYOUTS/MAINMENUS/1X1SINGLE_ROOM_TOWN4/MAINMENU_TOWN4_LM.LAYOUT") != ActiveLayoutKind::MainMenu ||
+            routeb::ClassifyOgreLayoutLogMessage("Layout Chunk 0 has path MEDIA/LAYOUTS/MAINMENUS/1X1SINGLE_ROOM_SALTFLATS/MAINMENU_SALTFLATS_JT.LAYOUT") != ActiveLayoutKind::MainMenu ||
+            routeb::ClassifyOgreLayoutLogMessage("Layout Chunk 0 has path MEDIA/LAYOUTS/ACT1_TOWN/1X1SINGLE_ROOM_A/ACT1_TOWN.LAYOUT") != ActiveLayoutKind::Gameplay) {
+            std::printf("FAILED Ogre layout-path classification verification\n");
+            return false;
+        }
+        // When layout hook is active: Unknown/MainMenu always => true (even with zero mainmenu textures!),
+        // Gameplay always => false (even with identical singleton level ptr or stale menuSeq!).
+        if (!routeb::EvaluateMainMenuActiveState(0, true, ActiveLayoutKind::Gameplay, 100, 0) ||
+            !routeb::EvaluateMainMenuActiveState(kSameLvl, true, ActiveLayoutKind::Unknown, 100, 0) ||
+            !routeb::EvaluateMainMenuActiveState(kSameLvl, true, ActiveLayoutKind::MainMenu, 500, 0) ||
+            routeb::EvaluateMainMenuActiveState(kSameLvl, true, ActiveLayoutKind::Gameplay, 10, 9)) {
+            std::printf("FAILED authoritative layout-hook main-menu state verification\n");
+            return false;
+        }
+        // Fallback when layout hook is inactive: present-sequence window still protects menu & exits in 5 frames.
+        if (!routeb::EvaluateMainMenuActiveState(0, false, ActiveLayoutKind::Unknown, 10, 0) ||
+            routeb::EvaluateMainMenuActiveState(kSameLvl, false, ActiveLayoutKind::Unknown, 10, 0) ||
+            !routeb::EvaluateMainMenuActiveState(kSameLvl, false, ActiveLayoutKind::Unknown, 1, 1) ||
+            !routeb::EvaluateMainMenuActiveState(kSameLvl, false, ActiveLayoutKind::Unknown, 5, 1) ||
+            routeb::EvaluateMainMenuActiveState(kSameLvl, false, ActiveLayoutKind::Unknown, 6, 1)) {
+            std::printf("FAILED fallback present-sequence main-menu state verification\n");
+            return false;
+        }
+        uintptr_t tracked = 0;
+        uint32_t presents = 0;
+        if (routeb::IsLevelPresentWarmupReady(kSameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: frame 0 must not be ready\n");
+            return false;
+        }
+        routeb::UpdateLevelPresentWarmup(kSameLvl, tracked, presents);
+        if (routeb::IsLevelPresentWarmupReady(kSameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: present #1 must still wait for present #2\n");
+            return false;
+        }
+        routeb::UpdateLevelPresentWarmup(kSameLvl, tracked, presents);
+        if (!routeb::IsLevelPresentWarmupReady(kSameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: present #2 must be ready\n");
+            return false;
+        }
+        if (routeb::IsLevelPresentWarmupReady(kGameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: new level switch must immediately block frame 0\n");
+            return false;
+        }
+        routeb::UpdateLevelPresentWarmup(kGameLvl, tracked, presents);
+        if (routeb::IsLevelPresentWarmupReady(kGameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: new level present #1 must wait\n");
+            return false;
+        }
+        routeb::UpdateLevelPresentWarmup(kGameLvl, tracked, presents);
+        if (!routeb::IsLevelPresentWarmupReady(kGameLvl, tracked, presents)) {
+            std::printf("FAILED warmup guard: new level present #2 must be ready\n");
+            return false;
+        }
+    }
+
+    // 8. Regression guard: RimLit_ps.hlsl & DiffPass_ps.hlsl must never run unguarded normalize(mul(..., View))
+    // (HardwareSkinning* passes do not forward View via setFixedFuncProgramsParameters, causing View==0 -> NaN -> black characters)
+    {
+        char exe_path[MAX_PATH] = {};
+        const DWORD len = ::GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+        std::string root_dir;
+        if (len > 0 && len < MAX_PATH) {
+            std::string full(exe_path, len);
+            const size_t s1 = full.find_last_of("\\/");
+            if (s1 != std::string::npos) {
+                const size_t s2 = full.find_last_of("\\/", s1 - 1);
+                if (s2 != std::string::npos) {
+                    root_dir = full.substr(0, s2 + 1);
+                }
+            }
+        }
+        const std::string rim_src = ReadWholeLog((root_dir + "shaders\\hlsl4\\RimLit_ps.hlsl").c_str());
+        const std::string diff_src = ReadWholeLog((root_dir + "shaders\\hlsl4\\DiffPass_ps.hlsl").c_str());
+        constexpr char kUnsafeViewUp[] = "normalize(mul(float3(0.0, 1.0, 0.0), (float3x3)View))";
+        if (rim_src.empty() || diff_src.empty()) {
+            std::printf("FAILED View-up NaN regression guard: could not read RimLit_ps.hlsl / DiffPass_ps.hlsl\n");
+            return false;
+        }
+        if (rim_src.find(kUnsafeViewUp) != std::string::npos ||
+            diff_src.find(kUnsafeViewUp) != std::string::npos ||
+            rim_src.find("float3 rawViewUp = (p3Flags2.w > 0.5)") == std::string::npos ||
+            rim_src.find("viewUpLenSq > 1e-6") == std::string::npos ||
+            diff_src.find("viewUpLenSq > 1e-6") == std::string::npos) {
+            std::printf("FAILED View-up NaN regression guard in RimLit_ps.hlsl / DiffPass_ps.hlsl\n");
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
     if (!TestManualNormalizationAndDeclInjection() ||
         !TestMissingVertexColourFallback() ||
-        !TestSoftParticleShaderPatching()) {
+        !TestSoftParticleShaderPatching() ||
+        !TestDerivativeCurvatureAndSpecularAaMath()) {
         return 10;
     }
 
@@ -336,8 +584,9 @@ int main() {
     const auto d3d_base = reinterpret_cast<uintptr_t>(d3d);
     const auto* p_sampler = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGetOrCreateSamplerState);
     const auto* p_setpass = reinterpret_cast<const uint8_t*>(::GetProcAddress(ogre, kSymSetPass));
-    if (!p_setpass) {
-        std::printf("FAILED GetProcAddress for SceneManager::_setPass\n");
+    const auto* p_ogre_log = reinterpret_cast<const uint8_t*>(::GetProcAddress(ogre, kSymOgreLogMessage));
+    if (!p_setpass || !p_ogre_log) {
+        std::printf("FAILED GetProcAddress for SceneManager::_setPass or Log::logMessage\n");
         return 1;
     }
     const auto* p_getsrc = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGetFixedFuncSrc);
@@ -348,6 +597,7 @@ int main() {
 
     if (std::memcmp(p_sampler, kExpectedGetSamplerState, sizeof(kExpectedGetSamplerState)) != 0 ||
         std::memcmp(p_setpass, kExpectedSetPass, sizeof(kExpectedSetPass)) != 0 ||
+        std::memcmp(p_ogre_log, kExpectedOgreLogMessage, sizeof(kExpectedOgreLogMessage)) != 0 ||
         std::memcmp(p_getsrc, kExpectedGetShaderSrc, sizeof(kExpectedGetShaderSrc)) != 0 ||
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
@@ -361,6 +611,7 @@ int main() {
 
     if (*reinterpret_cast<const uint16_t*>(p_sampler) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_setpass) != 0x25FF ||
+        *reinterpret_cast<const uint16_t*>(p_ogre_log) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_getsrc) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_setff) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_getprog) != 0x25FF ||
@@ -398,6 +649,7 @@ int main() {
 
     if (std::memcmp(p_sampler, kExpectedGetSamplerState, sizeof(kExpectedGetSamplerState)) != 0 ||
         std::memcmp(p_setpass, kExpectedSetPass, sizeof(kExpectedSetPass)) != 0 ||
+        std::memcmp(p_ogre_log, kExpectedOgreLogMessage, sizeof(kExpectedOgreLogMessage)) != 0 ||
         std::memcmp(p_getsrc, kExpectedGetShaderSrc, sizeof(kExpectedGetShaderSrc)) != 0 ||
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
@@ -409,6 +661,7 @@ int main() {
 
     const std::string log = ReadWholeLog("TL2_RouteB_D3D11.log");
     if (log.find("scene_p3=ON") == std::string::npos ||
+        log.find("ogreLog=1") == std::string::npos ||
         log.find("samplerAF=1") == std::string::npos ||
         log.find("[RouteB][Phase3][Stats] Scene hooked=1 samplerHook=1") == std::string::npos ||
         log.find("vsVColFix=") == std::string::npos ||

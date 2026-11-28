@@ -50,6 +50,13 @@ float4 p3EnhanceFlags = float4(0.0, 0.0, 1.0, 0.0);
 //   w   = Dual-hemisphere IBL metallic sheen + cloth/skin wrap scale (0..2)
 float4 p3IblSky = float4(0.24, 0.31, 0.40, 1.0);
 
+// p3CurvatureParams (Direction B: 3D Geometric Derivative Curvature & Specular AA):
+//   x = Convexity dry-brush highlight scale (0..2, 0 = off)
+//   y = Concavity micro-crevice darkening scale (0..2, 0 = off)
+//   z = Geometric Specular AA strength (0..1)
+//   w = Reserved (0)
+float4 p3CurvatureParams = float4(1.0, 1.0, 1.0, 0.0);
+
 float3 ApplyStage1Op(float3 baseColor, float2 uv, int op)
 {
     float4 t1 = Texture1.Sample(Sampler1, uv);
@@ -126,6 +133,7 @@ struct SurfaceDetail
     float  detailFade;
     float  smoothness;
     float  metalMask;
+    float  cavityMask;
 };
 
 SurfaceDetail AnalyzeSurfaceDetail(
@@ -136,7 +144,8 @@ SurfaceDetail AnalyzeSurfaceDetail(
     float3 baseNormal,
     bool hasNormal,
     bool hasCompanionMaps,
-    float p3Scale)
+    float p3Scale,
+    bool needCavity)
 {
     SurfaceDetail sd;
     sd.albedo = centerAlbedo;
@@ -144,6 +153,7 @@ SurfaceDetail AnalyzeSurfaceDetail(
     sd.detailFade = 0.0;
     sd.smoothness = 0.0;
     sd.metalMask = 0.0;
+    sd.cavityMask = 0.0;
 
     // Early-exit when companion normal & spec maps are present:
     // avoids 4 redundant texture fetches and eliminates double crevice AO darkening.
@@ -156,14 +166,15 @@ SurfaceDetail AnalyzeSurfaceDetail(
     float lenY = length(duvY);
     float uvFoot = max(lenX, lenY);
     float fade = 1.0 - smoothstep(0.003, 0.012, uvFoot);
+    float cavityFade = 1.0 - smoothstep(0.012, 0.042, uvFoot);
 
     float3 avg4 = centerAlbedo;
     float gx = 0.0;
     float gy = 0.0;
 
-    if (fade > 0.01 && uvFoot > 1e-6 && uvFoot < 0.03)
+    if ((fade > 0.01 || (needCavity && cavityFade > 0.01)) && uvFoot > 1e-6 && uvFoot < 0.046)
     {
-        float maxStep = 0.0025;
+        float maxStep = 0.0032;
         float2 stepX = (lenX > maxStep) ? (duvX * (maxStep / lenX)) : duvX;
         float2 stepY = (lenY > maxStep) ? (duvY * (maxStep / lenY)) : duvY;
 
@@ -192,6 +203,10 @@ SurfaceDetail AnalyzeSurfaceDetail(
         float crevice = 1.0 - saturate(dip * 1.05) * saturate(0.12 * fade * p3Scale);
         sd.albedo = enhanced * crevice;
         sd.detailFade = fade;
+
+        // Zero-extra-fetch armor/plate seam cavity mask for Direction B
+        float relDip = dip / max(lumAvg, 0.12);
+        sd.cavityMask = saturate(relDip * 1.65) * smoothstep(0.014, 0.055, dip) * cavityFade * dxtGate * smoothstep(0.04, 0.15, lumAvg);
 
         if (hasNormal)
         {
@@ -243,14 +258,105 @@ float3 PerturbNormalFromMap(float3 N, float3 V_unnorm, float2 uv, float3 tsNorma
     return normalize(mul(scaled, tbn));
 }
 
-// Stylized microfacet GGX distribution with normalized peak and physical heavy tail
-float EvaluateGgxLobe(float ndh, float smoothness)
+struct GeometricCurvature
+{
+    float convex;
+    float concave;
+    float geomRoughness2;
+    float envAaAtten;
+};
+
+// Direction B: Resolution-independent 3D world-space mean curvature + Tokuyoshi-Kaplanyan Specular AA.
+// Strictly uses geometric base normal N (never 2D texture microNormal) and soft-saturation clamp.
+GeometricCurvature EvaluateGeometricCurvature(
+    float3 N,
+    float3 V_unnorm,
+    float3 V,
+    bool   hasNormal,
+    float  detailWeight,
+    float4 curvParams)
+{
+    GeometricCurvature gc;
+    gc.convex = 0.0;
+    gc.concave = 0.0;
+    gc.geomRoughness2 = 0.0;
+    gc.envAaAtten = 1.0;
+
+    if (max(curvParams.x, max(curvParams.y, curvParams.z)) <= 0.005)
+        return gc;
+
+    float3 dNdx = ddx(N);
+    float3 dNdy = ddy(N);
+    float3 Pview = -V_unnorm;
+    float3 dPdx = ddx(Pview);
+    float3 dPdy = ddy(Pview);
+
+    if (!hasNormal)
+        return gc;
+
+    if (curvParams.z > 0.005)
+    {
+        float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
+        gc.geomRoughness2 = min(normalVar * (0.45 * curvParams.z), 0.16);
+        gc.envAaAtten = 1.0 / (1.0 + normalVar * (1.25 * curvParams.z));
+    }
+
+    if (curvParams.x <= 0.005 && curvParams.y <= 0.005)
+        return gc;
+
+    // World-space mean curvature kappa = (dNdx . dPdx)/|dPdx|^2 + (dNdy . dPdy)/|dPdy|^2 (1/meter).
+    // Resolution- & zoom-invariant: high-pass sharp ridge filter avoids whitening smooth limbs/hoods/armor plates.
+    float dpX2 = dot(dPdx, dPdx);
+    float dpY2 = dot(dPdy, dPdy);
+    float kappa = 0.0;
+    float distFade = 1.0;
+
+    if (dpX2 > 1e-8 || dpY2 > 1e-8)
+    {
+        float kx = (dpX2 > 1e-8) ? (dot(dNdx, dPdx) / max(dpX2, 0.00004)) : 0.0;
+        float ky = (dpY2 > 1e-8) ? (dot(dNdy, dPdy) / max(dpY2, 0.00004)) : 0.0;
+        kappa = kx + ky;
+        float pixSpan = sqrt(max(dpX2, dpY2));
+        distFade = 1.0 - smoothstep(0.22, 0.75, pixSpan);
+    }
+    else
+    {
+        kappa = (dNdx.x - dNdy.y) * 65.0;
+    }
+
+    // Protect only the outermost grazing silhouette (owned by Direction A Ink & RimLit).
+    float viewGate = smoothstep(0.05, 0.22, saturate(dot(N, V)));
+    float weight = viewGate * distFade * detailWeight;
+
+    if (kappa > 0.0)
+    {
+        // High-pass sharp ridge filter: deadzone 5.5 m^-1 + squared soft-saturation ignores broad rounded limbs
+        // (R >= 15cm) while sharply catching tight 3D armor bevels & weapon ridges (R <= 5cm, kappa >= 20 m^-1).
+        float gated = max(kappa - 5.5, 0.0);
+        float softMag = (gated * 0.055) / (1.0 + gated * 0.055);
+        gc.convex = (softMag * softMag) * weight;
+    }
+    else
+    {
+        // Concave geometry is scarce on convex-assembled low-poly meshes; use a gentler deadzone (2.0 m^-1).
+        float gated = max(-kappa - 2.0, 0.0);
+        float softMag = (gated * 0.12) / (1.0 + gated * 0.12);
+        gc.concave = softMag * weight;
+    }
+
+    return gc;
+}
+
+// Stylized microfacet GGX distribution with energy-preserving Tokuyoshi-Kaplanyan Specular AA
+float EvaluateGgxLobe(float ndh, float smoothness, float geomRoughness2)
 {
     float alpha = lerp(0.48, 0.10, smoothness);
     float alpha2 = alpha * alpha;
-    float denom = ndh * ndh * (alpha2 - 1.0) + 1.0;
-    float ratio = alpha2 / max(denom, 1e-4);
-    return ratio * ratio;
+    float effAlpha2 = min(alpha2 + geomRoughness2, 0.64);
+    float denom = ndh * ndh * (effAlpha2 - 1.0) + 1.0;
+    float ratio = effAlpha2 / max(denom, 1e-4);
+    float energyAtten = alpha2 / max(effAlpha2, 1e-4);
+    return ratio * ratio * energyAtten;
 }
 
 float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
@@ -287,7 +393,14 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
     bool hasSpecMap = (p3Flags2.w > 0.5);
     bool hasCompanionMaps = (hasNormMap && hasSpecMap);
 
-    SurfaceDetail sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, hasCompanionMaps, p3Scale);
+    // Direction B: compute 3D geometric curvature & Specular AA in uniform control flow.
+    // Exempt alpha-cutout fur/fringe cards from convex edge brightening while keeping Specular AA active.
+    float curvDetailWeight = doAlphaReject ? 0.0 : 1.0;
+    GeometricCurvature gc = EvaluateGeometricCurvature(
+        N, input.Texcoord7.xyz, V, hasNormal, curvDetailWeight, p3CurvatureParams);
+
+    bool needCavity = (p3CurvatureParams.y > 0.005);
+    SurfaceDetail sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, hasCompanionMaps, p3Scale, needCavity);
 
     if (hasNormMap || hasSpecMap)
     {
@@ -303,6 +416,7 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
             // Single cavity AO without double-multiplying procedural crevice dip
             float aoScale = hasCompanionMaps ? 1.0 : 0.65;
             sd.albedo = saturate(sd.albedo * lerp(1.0, lerp(0.75, 1.00, cavityAO), saturate(sd.detailFade * p3Scale * aoScale)));
+            sd.cavityMask = max(sd.cavityMask, saturate((1.0 - cavityAO) * 1.35) * sd.detailFade);
         }
 
         if (hasNormMap && hasNormal && sd.detailFade > 0.01 && p3Scale > 0.001)
@@ -351,6 +465,13 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
         float F0 = lerp(0.04, 0.78, sd.metalMask);
         float3 sheenTint = lerp(lerp(float3(1.0, 1.0, 1.0), sd.albedo, 0.15), sd.albedo, sd.metalMask);
 
+        float maxC = max(sd.albedo.r, max(sd.albedo.g, sd.albedo.b));
+        float minC = min(sd.albedo.r, min(sd.albedo.g, sd.albedo.b));
+        float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+        float warmHue = smoothstep(0.03, 0.14, sd.albedo.r - sd.albedo.b) *
+                        smoothstep(-0.02, 0.08, sd.albedo.r - sd.albedo.g);
+        float isFlesh = saturate(1.0 - sd.metalMask * 1.8) * smoothstep(0.12, 0.35, sat) * warmHue;
+
         float l0LenSq = dot(input.Texcoord5.xyz, input.Texcoord5.xyz);
         if (l0LenSq > 1e-6 && dot(input.Texcoord4.rgb, float3(0.299, 0.587, 0.114)) > 1e-4)
         {
@@ -364,12 +485,6 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
 
             // Soft organic wrapped diffuse for flesh / skin tones with warm hue gate
             float ndlRaw = dot(Nmicro, L0);
-            float maxC = max(sd.albedo.r, max(sd.albedo.g, sd.albedo.b));
-            float minC = min(sd.albedo.r, min(sd.albedo.g, sd.albedo.b));
-            float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
-            float warmHue = smoothstep(0.03, 0.14, sd.albedo.r - sd.albedo.b) *
-                            smoothstep(-0.02, 0.08, sd.albedo.r - sd.albedo.g);
-            float isFlesh = saturate(1.0 - sd.metalMask * 1.8) * smoothstep(0.12, 0.35, sat) * warmHue;
             float iblWrapScale = max(p3IblSky.w, 0.0);
             if (isFlesh > 0.05)
             {
@@ -391,7 +506,7 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
             float HdotV = saturate(dot(H, V));
             float fresnel = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
             float ndh = max(dot(Nmicro, H), 0.0);
-            float ggx = EvaluateGgxLobe(ndh, effSmoothness);
+            float ggx = EvaluateGgxLobe(ndh, effSmoothness, gc.geomRoughness2);
             float ndlMask = saturate(ndlRaw * 2.5 + 0.18);
 
             float specScalar = ggx * matSpec * fresnel * ndlMask;
@@ -417,7 +532,7 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
             float fresnelEnv = F0 + (1.0 - F0) * pow(1.0 - NdotV, 3.5);
             float specGate = lerp(0.14, 1.0, effSmoothness);
             float sheenMask = saturate(0.35 + 0.65 * sd.detailFade);
-            specAdd += envCol * sheenTint * (fresnelEnv * specGate * iblScale * 0.52 * sheenMask);
+            specAdd += envCol * sheenTint * (fresnelEnv * specGate * iblScale * 0.52 * sheenMask * gc.envAaAtten);
             litEnv += envCol * (sd.metalMask * 0.26 * iblScale * sheenMask);
         }
 
@@ -437,10 +552,39 @@ float4 ShadeSkinnedDiff(VS_OUTPUT input, bool doAlphaReject)
             float HdotV1 = saturate(dot(H1, V));
             float fresnel1 = F0 + (1.0 - F0) * pow(1.0 - HdotV1, 5.0);
             float ndh1 = max(dot(Nmicro, H1), 0.0);
-            float ggx1 = EvaluateGgxLobe(ndh1, effSmoothness);
+            float ggx1 = EvaluateGgxLobe(ndh1, effSmoothness, gc.geomRoughness2);
             float ndlMask1 = saturate(dot(Nmicro, L1) * 2.5 + 0.15);
             float specScalar1 = ggx1 * matSpec * fresnel1 * ndlMask1 * l1Strength;
             specAdd += l1Tint * sheenTint * specScalar1;
+        }
+
+        // Direction B: High-pass 3D Convexity Dry-Brush Highlight & Dual-Source Cavity/Seam Darkening
+        float combinedCrevice = saturate(max(gc.concave, sd.cavityMask * 0.92) + min(gc.concave, sd.cavityMask) * 0.25);
+        if (gc.convex > 0.001 || combinedCrevice > 0.001)
+        {
+            float albedoLum = dot(sd.albedo, float3(0.299, 0.587, 0.114));
+            // Narrow skin guard (mid-sat warm skin tones) so vivid red hoods/capes keep crisp seam & bevel contrast
+            float curvSkinGuard = isFlesh * (1.0 - smoothstep(0.58, 0.78, sat)) * smoothstep(0.22, 0.38, albedoLum);
+            float upDot = saturate(dot(N, viewUp) * 0.5 + 0.5);
+            float upBias = lerp(0.20, 1.15, upDot * upDot);
+            if (gc.convex > 0.001 && p3CurvatureParams.x > 0.005)
+            {
+                float edgeAmt = gc.convex * p3CurvatureParams.x * upBias * (1.0 - curvSkinGuard * 0.75);
+                float lumHeadroom = saturate((1.05 - albedoLum) * 2.2);
+                float litMask = saturate(dot(litEnv, float3(0.299, 0.587, 0.114)) * 1.45);
+                float3 chromaLift = saturate(sd.albedo * 1.65 + sd.albedo * sd.albedo * 0.35 + float3(0.05, 0.045, 0.04));
+                float3 metalWear = lerp(chromaLift, float3(0.98, 0.96, 0.92), 0.65);
+                float3 edgeTint = lerp(chromaLift, metalWear, sd.metalMask);
+                float dryBlend = saturate(edgeAmt * lerp(0.30, 0.58, sd.metalMask) * lumHeadroom * litMask);
+                sd.albedo = lerp(sd.albedo, edgeTint, dryBlend);
+                specAdd += edgeTint * litEnv * (edgeAmt * lerp(0.08, 0.38, sd.metalMask));
+            }
+            if (combinedCrevice > 0.001 && p3CurvatureParams.y > 0.005)
+            {
+                float creviceDark = min(combinedCrevice * p3CurvatureParams.y * 0.56 * (1.0 - curvSkinGuard * 0.78), 0.72);
+                litEnv *= (1.0 - creviceDark);
+                specAdd *= (1.0 - creviceDark * 0.75);
+            }
         }
     }
 

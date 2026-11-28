@@ -73,6 +73,13 @@ float4 p3Flags2 = float4(0.0, 0.0, 0.0, 0.0);
 //   w = Dynamic weather rain wetness scale (0..1)
 float4 p3EnhanceFlags = float4(1.0, 1.0, 1.0, 0.0);
 
+// p3CurvatureParams (Direction B: 3D Geometric Derivative Curvature & Specular AA):
+//   x = Convexity dry-brush highlight scale (0..2, 0 = off)
+//   y = Concavity micro-crevice darkening scale (0..2, 0 = off)
+//   z = Geometric Specular AA strength (0..1)
+//   w = Reserved (0)
+float4 p3CurvatureParams = float4(1.0, 1.0, 1.0, 0.0);
+
 float3 ApplyTextureStageOp(float3 baseColor, float4 tSample, int op)
 {
     if (op == 1)
@@ -163,6 +170,7 @@ struct SurfaceDetail
     float  detailFade;
     float  smoothness;
     float  metalMask;
+    float  cavityMask;
 };
 
 SurfaceDetail AnalyzeSurfaceDetail(
@@ -173,7 +181,8 @@ SurfaceDetail AnalyzeSurfaceDetail(
     float3 baseNormal,
     bool hasNormal,
     bool hasCompanionMaps,
-    float p3Scale)
+    float p3Scale,
+    bool needCavity)
 {
     SurfaceDetail sd;
     sd.albedo = centerAlbedo;
@@ -181,6 +190,7 @@ SurfaceDetail AnalyzeSurfaceDetail(
     sd.detailFade = 0.0;
     sd.smoothness = 0.0;
     sd.metalMask = 0.0;
+    sd.cavityMask = 0.0;
 
     // Early-exit when companion normal & spec maps are present:
     // avoids 4 redundant texture fetches and eliminates double crevice AO darkening.
@@ -193,14 +203,15 @@ SurfaceDetail AnalyzeSurfaceDetail(
     float lenY = length(duvY);
     float uvFoot = max(lenX, lenY);
     float fade = 1.0 - smoothstep(0.004, 0.016, uvFoot);
+    float cavityFade = 1.0 - smoothstep(0.012, 0.042, uvFoot);
 
     float3 avg4 = centerAlbedo;
     float gx = 0.0;
     float gy = 0.0;
 
-    if (fade > 0.01 && uvFoot > 1e-6 && uvFoot < 0.04)
+    if ((fade > 0.01 || (needCavity && cavityFade > 0.01)) && uvFoot > 1e-6 && uvFoot < 0.048)
     {
-        float maxStep = 0.0030;
+        float maxStep = 0.0034;
         float2 stepX = (lenX > maxStep) ? (duvX * (maxStep / lenX)) : duvX;
         float2 stepY = (lenY > maxStep) ? (duvY * (maxStep / lenY)) : duvY;
 
@@ -230,6 +241,10 @@ SurfaceDetail AnalyzeSurfaceDetail(
         float crevice = 1.0 - saturate(dip * 1.15) * saturate(0.16 * fade * p3Scale);
         sd.albedo = enhanced * crevice;
         sd.detailFade = fade;
+
+        // Zero-extra-fetch armor/weapon seam cavity mask for Direction B
+        float relDip = dip / max(lumAvg, 0.12);
+        sd.cavityMask = saturate(relDip * 1.65) * smoothstep(0.014, 0.055, dip) * cavityFade * dxtGate * smoothstep(0.04, 0.15, lumAvg);
 
         if (hasNormal)
         {
@@ -284,14 +299,105 @@ float3 PerturbNormalFromMap(float3 N, float3 V_unnorm, float2 uv, float3 tsNorma
     return normalize(mul(scaled, tbn));
 }
 
-// Stylized microfacet GGX distribution with normalized peak and physical heavy tail
-float EvaluateGgxLobe(float ndh, float smoothness)
+struct GeometricCurvature
+{
+    float convex;
+    float concave;
+    float geomRoughness2;
+    float envAaAtten;
+};
+
+// Direction B: Resolution-independent 3D world-space mean curvature + Tokuyoshi-Kaplanyan Specular AA.
+// Strictly uses geometric base normal N (never 2D texture microNormal) and soft-saturation clamp.
+GeometricCurvature EvaluateGeometricCurvature(
+    float3 N,
+    float3 V_unnorm,
+    float3 V,
+    bool   hasNormal,
+    float  detailWeight,
+    float4 curvParams)
+{
+    GeometricCurvature gc;
+    gc.convex = 0.0;
+    gc.concave = 0.0;
+    gc.geomRoughness2 = 0.0;
+    gc.envAaAtten = 1.0;
+
+    if (max(curvParams.x, max(curvParams.y, curvParams.z)) <= 0.005)
+        return gc;
+
+    float3 dNdx = ddx(N);
+    float3 dNdy = ddy(N);
+    float3 Pview = -V_unnorm;
+    float3 dPdx = ddx(Pview);
+    float3 dPdy = ddy(Pview);
+
+    if (!hasNormal)
+        return gc;
+
+    if (curvParams.z > 0.005)
+    {
+        float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
+        gc.geomRoughness2 = min(normalVar * (0.45 * curvParams.z), 0.16);
+        gc.envAaAtten = 1.0 / (1.0 + normalVar * (1.25 * curvParams.z));
+    }
+
+    if (curvParams.x <= 0.005 && curvParams.y <= 0.005)
+        return gc;
+
+    // World-space mean curvature kappa = (dNdx . dPdx)/|dPdx|^2 + (dNdy . dPdy)/|dPdy|^2 (1/meter).
+    // Resolution- & zoom-invariant: high-pass sharp ridge filter avoids whitening smooth limbs/hoods/armor plates.
+    float dpX2 = dot(dPdx, dPdx);
+    float dpY2 = dot(dPdy, dPdy);
+    float kappa = 0.0;
+    float distFade = 1.0;
+
+    if (dpX2 > 1e-8 || dpY2 > 1e-8)
+    {
+        float kx = (dpX2 > 1e-8) ? (dot(dNdx, dPdx) / max(dpX2, 0.00004)) : 0.0;
+        float ky = (dpY2 > 1e-8) ? (dot(dNdy, dPdy) / max(dpY2, 0.00004)) : 0.0;
+        kappa = kx + ky;
+        float pixSpan = sqrt(max(dpX2, dpY2));
+        distFade = 1.0 - smoothstep(0.22, 0.75, pixSpan);
+    }
+    else
+    {
+        kappa = (dNdx.x - dNdy.y) * 65.0;
+    }
+
+    // Protect only the outermost grazing silhouette (owned by Direction A Ink & RimLit).
+    float viewGate = smoothstep(0.05, 0.22, saturate(dot(N, V)));
+    float weight = viewGate * distFade * detailWeight;
+
+    if (kappa > 0.0)
+    {
+        // High-pass sharp ridge filter: deadzone 5.5 m^-1 + squared soft-saturation ignores broad rounded limbs
+        // (R >= 15cm) while sharply catching tight 3D armor bevels & weapon ridges (R <= 5cm, kappa >= 20 m^-1).
+        float gated = max(kappa - 5.5, 0.0);
+        float softMag = (gated * 0.055) / (1.0 + gated * 0.055);
+        gc.convex = (softMag * softMag) * weight;
+    }
+    else
+    {
+        // Concave geometry is scarce on convex-assembled low-poly meshes; use a gentler deadzone (2.0 m^-1).
+        float gated = max(-kappa - 2.0, 0.0);
+        float softMag = (gated * 0.12) / (1.0 + gated * 0.12);
+        gc.concave = softMag * weight;
+    }
+
+    return gc;
+}
+
+// Stylized microfacet GGX distribution with energy-preserving Tokuyoshi-Kaplanyan Specular AA
+float EvaluateGgxLobe(float ndh, float smoothness, float geomRoughness2)
 {
     float alpha = lerp(0.48, 0.10, smoothness);
     float alpha2 = alpha * alpha;
-    float denom = ndh * ndh * (alpha2 - 1.0) + 1.0;
-    float ratio = alpha2 / max(denom, 1e-4);
-    return ratio * ratio;
+    float effAlpha2 = min(alpha2 + geomRoughness2, 0.64);
+    float denom = ndh * ndh * (effAlpha2 - 1.0) + 1.0;
+    float ratio = effAlpha2 / max(denom, 1e-4);
+    float energyAtten = alpha2 / max(effAlpha2, 1e-4);
+    return ratio * ratio * energyAtten;
 }
 
 void AccumulatePointLightRim(
@@ -305,6 +411,7 @@ void AccumulatePointLightRim(
     float3 Nmicro,
     float3 V,
     float  smoothness,
+    float  geomRoughness2,
     float  F0,
     float  matScale,
     float3 surfTint,
@@ -339,7 +446,7 @@ void AccumulatePointLightRim(
     float HdotV = saturate(dot(H, V));
     float fresnel = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
     float ndh = max(dot(Nmicro, H), 0.0);
-    float ggx = EvaluateGgxLobe(ndh, smoothness);
+    float ggx = EvaluateGgxLobe(ndh, smoothness, geomRoughness2);
     float termMask = saturate(dot(Nmicro, L) * 2.5 + 0.15);
     float specScalar = ggx * matScale * fresnel * termMask * atten;
     float specLum = dot(lightSpecularRgb, float3(0.299, 0.587, 0.114));
@@ -352,6 +459,7 @@ void ComputeRimLitLighting(
     SurfaceDetail sd,
     float3 N,
     bool hasNormal,
+    GeometricCurvature gc,
     out float3 litBase,
     out float fresnelWeight)
 {
@@ -368,15 +476,60 @@ void ComputeRimLitLighting(
     float3 V = input.Texcoord7.xyz * rsqrt(vLenSq);
     float3 Nmicro = sd.microNormal;
 
-    // View-up hemisphere micro-relief replaces camera-headlight bevel
-    float3 viewUp = normalize(mul(float3(0.0, 1.0, 0.0), (float3x3)View));
+    // View-up hemisphere micro-relief replaces camera-headlight bevel.
+    // Why NOT: do not unconditionally read View when p3Flags2.w > 0.5 (HardwareSkinning* VS) —
+    // HookSetFixedFuncProgramsParameters only forwards View for fixed-func VS passes, so skinned
+    // RimLitCube/RimLit3Cube slots start with View == 0, making normalize(0) = NaN and collapsing
+    // litEnv to pure black via saturate(NaN) == 0.
+    float3 rawViewUp = (p3Flags2.w > 0.5)
+        ? float3(0.0, 0.80, 0.60)
+        : mul(float3(0.0, 1.0, 0.0), (float3x3)View);
+    float viewUpLenSq = dot(rawViewUp, rawViewUp);
+    float3 viewUp = (viewUpLenSq > 1e-6)
+        ? (rawViewUp * rsqrt(viewUpLenSq))
+        : float3(0.0, 0.80, 0.60);
     float worldUpY = dot(Nmicro, viewUp);
     float skyRelief = worldUpY - dot(N, viewUp);
+
+    float maxC = max(sd.albedo.r, max(sd.albedo.g, sd.albedo.b));
+    float minC = min(sd.albedo.r, min(sd.albedo.g, sd.albedo.b));
+    float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float warmHue = smoothstep(0.03, 0.14, sd.albedo.r - sd.albedo.b) *
+                    smoothstep(-0.02, 0.08, sd.albedo.r - sd.albedo.g);
+    float isFlesh = saturate(1.0 - sd.metalMask * 1.8) * smoothstep(0.12, 0.35, sat) * warmHue;
 
     float rimScale = max(p3EnhanceFlags.y, 0.0);
     if (rimScale <= 0.01)
     {
-        litBase *= saturate(1.0 + skyRelief * (0.12 * sd.detailFade));
+        float3 litEnvFallback = input.Color.rgb * saturate(1.0 + skyRelief * (0.12 * sd.detailFade));
+        float3 specFallback = float3(0.0, 0.0, 0.0);
+        float combinedCreviceFb = saturate(max(gc.concave, sd.cavityMask * 0.92) + min(gc.concave, sd.cavityMask) * 0.25);
+        if (gc.convex > 0.001 || combinedCreviceFb > 0.001)
+        {
+            float albedoLumFb = dot(sd.albedo, float3(0.299, 0.587, 0.114));
+            float curvSkinGuardFb = isFlesh * (1.0 - smoothstep(0.58, 0.78, sat)) * smoothstep(0.22, 0.38, albedoLumFb);
+            float upDotFb = saturate(dot(N, viewUp) * 0.5 + 0.5);
+            float upBiasFb = lerp(0.20, 1.15, upDotFb * upDotFb);
+            if (gc.convex > 0.001 && p3CurvatureParams.x > 0.005)
+            {
+                float edgeAmtFb = gc.convex * p3CurvatureParams.x * upBiasFb * (1.0 - curvSkinGuardFb * 0.75);
+                float lumHeadroomFb = saturate((1.05 - albedoLumFb) * 2.2);
+                float litMaskFb = saturate(dot(litEnvFallback, float3(0.299, 0.587, 0.114)) * 1.45);
+                float3 chromaLiftFb = saturate(sd.albedo * 1.65 + sd.albedo * sd.albedo * 0.35 + float3(0.05, 0.045, 0.04));
+                float3 metalWearFb = lerp(chromaLiftFb, float3(0.98, 0.96, 0.92), 0.65);
+                float3 edgeTintFb = lerp(chromaLiftFb, metalWearFb, sd.metalMask);
+                float dryBlendFb = saturate(edgeAmtFb * lerp(0.30, 0.58, sd.metalMask) * lumHeadroomFb * litMaskFb);
+                sd.albedo = lerp(sd.albedo, edgeTintFb, dryBlendFb);
+                specFallback += edgeTintFb * litEnvFallback * (edgeAmtFb * lerp(0.08, 0.36, sd.metalMask));
+            }
+            if (combinedCreviceFb > 0.001 && p3CurvatureParams.y > 0.005)
+            {
+                float creviceDarkFb = min(combinedCreviceFb * p3CurvatureParams.y * 0.56 * (1.0 - curvSkinGuardFb * 0.78), 0.72);
+                litEnvFallback *= (1.0 - creviceDarkFb);
+                specFallback *= (1.0 - creviceDarkFb * 0.75);
+            }
+        }
+        litBase = CombineDiffuseAndSpec(sd.albedo * litEnvFallback, specFallback);
         fresnelWeight = 1.0;
         return;
     }
@@ -409,13 +562,6 @@ void ComputeRimLitLighting(
     float3 surfTint = lerp(lerp(float3(1.0, 1.0, 1.0), sd.albedo, 0.15), sd.albedo, sd.metalMask);
     float afPointScale = max(p3EnhanceFlags.x, 0.0);
 
-    float maxC = max(sd.albedo.r, max(sd.albedo.g, sd.albedo.b));
-    float minC = min(sd.albedo.r, min(sd.albedo.g, sd.albedo.b));
-    float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
-    float warmHue = smoothstep(0.03, 0.14, sd.albedo.r - sd.albedo.b) *
-                    smoothstep(-0.02, 0.08, sd.albedo.r - sd.albedo.g);
-    float isFlesh = saturate(1.0 - sd.metalMask * 1.8) * smoothstep(0.12, 0.35, sat) * warmHue;
-
     if (p3Flags2.w > 0.5)
     {
         // HardwareSkinning* path (monsters, bosses, characters, armor)
@@ -443,7 +589,7 @@ void ComputeRimLitLighting(
             float HdotV0 = saturate(dot(H0, V));
             float fresnel0 = F0 + (1.0 - F0) * pow(1.0 - HdotV0, 5.0);
             float ndh0 = max(dot(Nmicro, H0), 0.0);
-            float ggx0 = EvaluateGgxLobe(ndh0, effSmoothness);
+            float ggx0 = EvaluateGgxLobe(ndh0, effSmoothness, gc.geomRoughness2);
             float ndlMask0 = saturate(ndlRaw0 * 2.5 + 0.18);
             float specScalar0 = ggx0 * matScale * fresnel0 * ndlMask0;
             specAdd += input.Texcoord4.rgb * surfTint * (specScalar0 * rimScale);
@@ -464,7 +610,7 @@ void ComputeRimLitLighting(
             float HdotV1 = saturate(dot(H1, V));
             float fresnel1 = F0 + (1.0 - F0) * pow(1.0 - HdotV1, 5.0);
             float ndh1 = max(dot(Nmicro, H1), 0.0);
-            float ggx1 = EvaluateGgxLobe(ndh1, effSmoothness);
+            float ggx1 = EvaluateGgxLobe(ndh1, effSmoothness, gc.geomRoughness2);
             float ndlMask1 = saturate(dot(Nmicro, L1) * 2.5 + 0.15);
             float specScalar1 = ggx1 * matScale * fresnel1 * ndlMask1 * l1Strength;
             specAdd += l1Tint * surfTint * (specScalar1 * rimScale);
@@ -499,7 +645,7 @@ void ComputeRimLitLighting(
                 float HdotV = saturate(dot(H, V));
                 float fresnel = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
                 float ndh = max(dot(Nmicro, H), 0.0);
-                float ggx = EvaluateGgxLobe(ndh, effSmoothness);
+                float ggx = EvaluateGgxLobe(ndh, effSmoothness, gc.geomRoughness2);
                 float termMask = saturate(ndlRaw * 2.5 + 0.15);
                 float specScalar = ggx * matScale * fresnel * termMask;
                 specAdd += DirectionalLight0_Diffuse.rgb * MaterialDiffuse.rgb * surfTint * (specScalar * rimScale);
@@ -514,17 +660,17 @@ void ComputeRimLitLighting(
             AccumulatePointLightRim(
                 PointLight0_Position, PointLight0_Diffuse.rgb, PointLight0_Specular.rgb,
                 PointLight0_Range, PointLight0_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint, sd.detailFade,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint, sd.detailFade,
                 pointReliefSum, pointSpecSum);
             AccumulatePointLightRim(
                 PointLight1_Position, PointLight1_Diffuse.rgb, PointLight1_Specular.rgb,
                 PointLight1_Range, PointLight1_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint, sd.detailFade,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint, sd.detailFade,
                 pointReliefSum, pointSpecSum);
             AccumulatePointLightRim(
                 PointLight2_Position, PointLight2_Diffuse.rgb, PointLight2_Specular.rgb,
                 PointLight2_Range, PointLight2_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint, sd.detailFade,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint, sd.detailFade,
                 pointReliefSum, pointSpecSum);
             litEnv = max(litEnv + pointReliefSum * (afPointScale * rimScale), float3(0.0, 0.0, 0.0));
             specAdd += pointSpecSum * (afPointScale * rimScale);
@@ -534,6 +680,34 @@ void ComputeRimLitLighting(
     // Dual-hemisphere ambient weighting: higher in shadow/ambient crevices, subtler on direct sunlit surfaces
     float hemiWeight = lerp(0.50, 0.95, shadowWeight) * saturate(rimScale);
     litEnv *= lerp(float3(1.0, 1.0, 1.0), hemiTint, hemiWeight * 0.70);
+
+    // Direction B: High-pass 3D Convexity Dry-Brush Highlight & Dual-Source Cavity/Seam Darkening
+    float combinedCrevice = saturate(max(gc.concave, sd.cavityMask * 0.92) + min(gc.concave, sd.cavityMask) * 0.25);
+    if (gc.convex > 0.001 || combinedCrevice > 0.001)
+    {
+        float albedoLum = dot(sd.albedo, float3(0.299, 0.587, 0.114));
+        float curvSkinGuard = isFlesh * (1.0 - smoothstep(0.58, 0.78, sat)) * smoothstep(0.22, 0.38, albedoLum);
+        float upDot = saturate(dot(N, viewUp) * 0.5 + 0.5);
+        float upBias = lerp(0.20, 1.15, upDot * upDot);
+        if (gc.convex > 0.001 && p3CurvatureParams.x > 0.005)
+        {
+            float edgeAmt = gc.convex * p3CurvatureParams.x * upBias * (1.0 - curvSkinGuard * 0.75);
+            float lumHeadroom = saturate((1.05 - albedoLum) * 2.2);
+            float litMask = saturate(dot(litEnv, float3(0.299, 0.587, 0.114)) * 1.45);
+            float3 chromaLift = saturate(sd.albedo * 1.65 + sd.albedo * sd.albedo * 0.35 + float3(0.05, 0.045, 0.04));
+            float3 metalWear = lerp(chromaLift, float3(0.98, 0.96, 0.92), 0.65);
+            float3 edgeTint = lerp(chromaLift, metalWear, sd.metalMask);
+            float dryBlend = saturate(edgeAmt * lerp(0.30, 0.58, sd.metalMask) * lumHeadroom * litMask);
+            sd.albedo = lerp(sd.albedo, edgeTint, dryBlend);
+            specAdd += edgeTint * litEnv * (edgeAmt * lerp(0.08, 0.38, sd.metalMask));
+        }
+        if (combinedCrevice > 0.001 && p3CurvatureParams.y > 0.005)
+        {
+            float creviceDark = min(combinedCrevice * p3CurvatureParams.y * 0.56 * (1.0 - curvSkinGuard * 0.78), 0.72);
+            litEnv *= (1.0 - creviceDark);
+            specAdd *= (1.0 - creviceDark * 0.75);
+        }
+    }
 
     litBase = CombineDiffuseAndSpec(sd.albedo * litEnv, specAdd);
 }
@@ -550,8 +724,15 @@ void PrepareRimLitSurface(
     float2 duvX = ddx(input.Texcoord0.xy);
     float2 duvY = ddy(input.Texcoord0.xy);
 
-    hasNormal = (input.Texcoord6.w > 0.5 && dot(input.Texcoord6.xyz, input.Texcoord6.xyz) > 1e-6);
-    N = hasNormal ? normalize(input.Texcoord6.xyz) : float3(0.0, 0.0, 1.0);
+    float nLenSq = dot(input.Texcoord6.xyz, input.Texcoord6.xyz);
+    float vLenSq = dot(input.Texcoord7.xyz, input.Texcoord7.xyz);
+    hasNormal = (input.Texcoord6.w > 0.5 && nLenSq > 1e-6);
+    N = hasNormal ? (input.Texcoord6.xyz * rsqrt(nLenSq)) : float3(0.0, 0.0, 1.0);
+    float3 V = (vLenSq > 1e-6) ? (input.Texcoord7.xyz * rsqrt(vLenSq)) : float3(0.0, 0.0, 1.0);
+
+    // Direction B: compute 3D geometric curvature & Specular AA in uniform control flow
+    GeometricCurvature gc = EvaluateGeometricCurvature(
+        N, input.Texcoord7.xyz, V, hasNormal && (vLenSq > 1e-6), 1.0, p3CurvatureParams);
 
     float p3Scale = max(p3EnhanceFlags.z, 0.0);
     int compCode = (int)(p3Flags2.z + 0.5);
@@ -559,7 +740,8 @@ void PrepareRimLitSurface(
     bool hasSpecMap = (compCode == 2 || compCode == 3);
     bool hasCompanionMaps = (hasNormMap && hasSpecMap);
 
-    sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, hasCompanionMaps, p3Scale);
+    bool needCavity = (p3CurvatureParams.y > 0.005);
+    sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, hasCompanionMaps, p3Scale, needCavity);
 
     if (hasNormMap || hasSpecMap)
     {
@@ -575,6 +757,7 @@ void PrepareRimLitSurface(
             // Single cavity AO without double-multiplying procedural crevice dip
             float aoScale = hasCompanionMaps ? 1.0 : 0.65;
             sd.albedo = saturate(sd.albedo * lerp(1.0, lerp(0.75, 1.00, cavityAO), saturate(sd.detailFade * p3Scale * aoScale)));
+            sd.cavityMask = max(sd.cavityMask, saturate((1.0 - cavityAO) * 1.35) * sd.detailFade);
         }
 
         if (hasNormMap && hasNormal && sd.detailFade > 0.01 && p3Scale > 0.001)
@@ -588,7 +771,7 @@ void PrepareRimLitSurface(
 
     base = 0.0;
     fresnelWeight = 1.0;
-    ComputeRimLitLighting(input, sd, N, hasNormal, base, fresnelWeight);
+    ComputeRimLitLighting(input, sd, N, hasNormal, gc, base, fresnelWeight);
 }
 
 float4 main_2d(VS_OUTPUT input) : SV_TARGET

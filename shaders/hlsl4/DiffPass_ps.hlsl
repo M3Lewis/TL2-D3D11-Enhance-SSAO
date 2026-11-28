@@ -77,6 +77,13 @@ float4 p3EnhanceFlags = float4(0.0, 0.0, 1.0, 0.0);
 //   w   = Dual-hemisphere IBL metallic sheen scale (0..2)
 float4 p3IblSky = float4(0.24, 0.31, 0.40, 1.0);
 
+// p3CurvatureParams (Direction B: 3D Geometric Derivative Curvature & Specular AA):
+//   x = Convexity dry-brush highlight scale (0..2, 0 = off)
+//   y = Concavity micro-crevice darkening scale (0..2, 0 = off)
+//   z = Geometric Specular AA strength (0..1)
+//   w = Reserved (0)
+float4 p3CurvatureParams = float4(1.0, 1.0, 1.0, 0.0);
+
 float2 ResolveFixedFuncUv(float4 rawUv, bool isProjective)
 {
     if (isProjective)
@@ -162,6 +169,7 @@ struct SurfaceDetail
     float  reliefFade;
     float  smoothness;
     float  metalMask;
+    float  cavityMask;
 };
 
 SurfaceDetail AnalyzeSurfaceDetail(
@@ -173,7 +181,8 @@ SurfaceDetail AnalyzeSurfaceDetail(
     bool hasNormal,
     float detailWeight,
     bool hasCompanionMaps,
-    float p3Scale)
+    float p3Scale,
+    bool needCavity)
 {
     SurfaceDetail sd;
     sd.albedo = centerAlbedo;
@@ -182,6 +191,7 @@ SurfaceDetail AnalyzeSurfaceDetail(
     sd.reliefFade = 0.0;
     sd.smoothness = 0.0;
     sd.metalMask = 0.0;
+    sd.cavityMask = 0.0;
 
     // Early-exit when companion normal & spec maps are present:
     // avoids 8 redundant texture fetches and eliminates double crevice AO darkening.
@@ -197,6 +207,7 @@ SurfaceDetail AnalyzeSurfaceDetail(
     // Isometric camera keeps walls/floors around uvFoot 0.004..0.025; keep relief active without horizon shimmer.
     float fadeFine  = (1.0 - smoothstep(0.008, 0.026, uvFoot)) * detailWeight;
     float fadeMacro = (1.0 - smoothstep(0.010, 0.034, uvFoot)) * detailWeight;
+    float cavityFade = (1.0 - smoothstep(0.014, 0.044, uvFoot)) * detailWeight;
 
     float3 avgFine = centerAlbedo;
     float3 avgMacro = centerAlbedo;
@@ -205,7 +216,7 @@ SurfaceDetail AnalyzeSurfaceDetail(
     float gxMacro = 0.0;
     float gyMacro = 0.0;
 
-    if (fadeMacro > 0.01 && uvFoot > 1e-6 && uvFoot < 0.045)
+    if ((fadeMacro > 0.01 || (needCavity && cavityFade > 0.01)) && uvFoot > 1e-6 && uvFoot < 0.052)
     {
         float maxFineStep = 0.0055;
         float2 fineX = (lenX > maxFineStep) ? (duvX * (maxFineStep / lenX)) : duvX;
@@ -256,6 +267,11 @@ SurfaceDetail AnalyzeSurfaceDetail(
         sd.albedo = enhanced * crevice;
         sd.detailFade = fadeFine;
         sd.reliefFade = fadeMacro;
+
+        // Zero-extra-fetch seam & mortar cavity mask for Direction B (filtered against flat snow & DXT noise).
+        float seamDipGate = smoothstep(0.016, 0.062, dip);
+        float snowFlatGuard = 1.0 - smoothstep(0.72, 0.92, lumMacro) * (1.0 - smoothstep(0.05, 0.14, dip)) * 0.65;
+        sd.cavityMask = saturate(relDip * 1.45) * seamDipGate * cavityFade * smoothstep(0.04, 0.15, lumMacro) * snowFlatGuard;
 
         if (hasNormal)
         {
@@ -319,14 +335,107 @@ float3 PerturbNormalFromMap(float3 N, float3 V_unnorm, float2 uv, float3 tsNorma
     return normalize(mul(scaled, tbn));
 }
 
-// Stylized microfacet GGX distribution with normalized peak and physical heavy tail
-float EvaluateGgxLobe(float ndh, float smoothness)
+struct GeometricCurvature
+{
+    float convex;
+    float concave;
+    float geomRoughness2;
+    float envAaAtten;
+};
+
+// Direction B: Resolution-independent 3D world-space mean curvature + Tokuyoshi-Kaplanyan Specular AA.
+// Strictly uses geometric base normal N (never 2D texture microNormal) and soft-saturation clamp.
+GeometricCurvature EvaluateGeometricCurvature(
+    float3 N,
+    float3 V_unnorm,
+    float3 V,
+    bool   hasNormal,
+    float  detailWeight,
+    float4 curvParams)
+{
+    GeometricCurvature gc;
+    gc.convex = 0.0;
+    gc.concave = 0.0;
+    gc.geomRoughness2 = 0.0;
+    gc.envAaAtten = 1.0;
+
+    if (max(curvParams.x, max(curvParams.y, curvParams.z)) <= 0.005)
+        return gc;
+
+    float3 dNdx = ddx(N);
+    float3 dNdy = ddy(N);
+    float3 Pview = -V_unnorm;
+    float3 dPdx = ddx(Pview);
+    float3 dPdy = ddy(Pview);
+
+    if (!hasNormal)
+        return gc;
+
+    if (curvParams.z > 0.005)
+    {
+        float normalVar = dot(dNdx, dNdx) + dot(dNdy, dNdy);
+        gc.geomRoughness2 = min(normalVar * (0.45 * curvParams.z), 0.16);
+        gc.envAaAtten = 1.0 / (1.0 + normalVar * (1.25 * curvParams.z));
+    }
+
+    if (curvParams.x <= 0.005 && curvParams.y <= 0.005)
+        return gc;
+
+    // World-space mean curvature kappa = (dNdx . dPdx)/|dPdx|^2 + (dNdy . dPdy)/|dPdy|^2 (1/meter).
+    // Resolution- & zoom-invariant: high-pass sharp ridge filter avoids whitening smooth limbs/hoods/rocks.
+    float dpX2 = dot(dPdx, dPdx);
+    float dpY2 = dot(dPdy, dPdy);
+    float kappa = 0.0;
+    float distFade = 1.0;
+
+    if (dpX2 > 1e-8 || dpY2 > 1e-8)
+    {
+        float kx = (dpX2 > 1e-8) ? (dot(dNdx, dPdx) / max(dpX2, 0.00004)) : 0.0;
+        float ky = (dpY2 > 1e-8) ? (dot(dNdy, dPdy) / max(dpY2, 0.00004)) : 0.0;
+        kappa = kx + ky;
+        float pixSpan = sqrt(max(dpX2, dpY2));
+        distFade = 1.0 - smoothstep(0.22, 0.75, pixSpan);
+    }
+    else
+    {
+        // Fallback when a FixedFunc VS omits cameraPos (constant Texcoord7):
+        // View-space screen divergence (D3D11 +y points along View -Y, so convex => dNdx.x - dNdy.y > 0).
+        kappa = (dNdx.x - dNdy.y) * 65.0;
+    }
+
+    // Protect only the outermost grazing silhouette (owned by Direction A Ink & RimLit).
+    float viewGate = smoothstep(0.05, 0.22, saturate(dot(N, V)));
+    float weight = viewGate * distFade * detailWeight;
+
+    if (kappa > 0.0)
+    {
+        // High-pass sharp ridge filter: deadzone 5.5 m^-1 + squared soft-saturation ignores broad rounded meshes
+        // (R >= 15cm) while sharply catching tight 3D bevels & ridges (R <= 5cm, kappa >= 20 m^-1).
+        float gated = max(kappa - 5.5, 0.0);
+        float softMag = (gated * 0.055) / (1.0 + gated * 0.055);
+        gc.convex = (softMag * softMag) * weight;
+    }
+    else
+    {
+        // Concave geometry is scarce on convex-assembled low-poly meshes; use a gentler deadzone (2.0 m^-1).
+        float gated = max(-kappa - 2.0, 0.0);
+        float softMag = (gated * 0.12) / (1.0 + gated * 0.12);
+        gc.concave = softMag * weight;
+    }
+
+    return gc;
+}
+
+// Stylized microfacet GGX distribution with energy-preserving Tokuyoshi-Kaplanyan Specular AA
+float EvaluateGgxLobe(float ndh, float smoothness, float geomRoughness2)
 {
     float alpha = lerp(0.48, 0.10, smoothness);
     float alpha2 = alpha * alpha;
-    float denom = ndh * ndh * (alpha2 - 1.0) + 1.0;
-    float ratio = alpha2 / max(denom, 1e-4);
-    return ratio * ratio;
+    float effAlpha2 = min(alpha2 + geomRoughness2, 0.64);
+    float denom = ndh * ndh * (effAlpha2 - 1.0) + 1.0;
+    float ratio = effAlpha2 / max(denom, 1e-4);
+    float energyAtten = alpha2 / max(effAlpha2, 1e-4);
+    return ratio * ratio * energyAtten;
 }
 
 void AccumulatePointLightRelief(
@@ -340,6 +449,7 @@ void AccumulatePointLightRelief(
     float3 Nmicro,
     float3 V,
     float  smoothness,
+    float  geomRoughness2,
     float  F0,
     float  matScale,
     float3 surfTint,
@@ -375,7 +485,7 @@ void AccumulatePointLightRelief(
     float HdotV = saturate(dot(H, V));
     float fresnel = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
     float ndh = max(dot(Nmicro, H), 0.0);
-    float ggx = EvaluateGgxLobe(ndh, smoothness);
+    float ggx = EvaluateGgxLobe(ndh, smoothness, geomRoughness2);
     float termMask = saturate(dot(Nmicro, L) * 2.5 + 0.12);
     float specScalar = ggx * matScale * fresnel * termMask * detailWeight * atten;
     float specLum = dot(lightSpecularRgb, float3(0.299, 0.587, 0.114));
@@ -423,7 +533,14 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
     bool hasSpecMap = (p3Flags2.w > 0.5);
     bool hasCompanionMaps = (hasNormMap && hasSpecMap);
 
-    SurfaceDetail sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, detailWeight, hasCompanionMaps, p3Scale);
+    // Direction B: compute 3D geometric curvature & Specular AA in uniform control flow.
+    // Exempt alpha-cutout grass/foliage cards from convex edge brightening while keeping Specular AA active.
+    float curvDetailWeight = doAlphaReject ? 0.0 : detailWeight;
+    GeometricCurvature gc = EvaluateGeometricCurvature(
+        N, input.Texcoord7.xyz, V, hasNormal, curvDetailWeight, p3CurvatureParams);
+
+    bool needCavity = (p3CurvatureParams.y > 0.005);
+    SurfaceDetail sd = AnalyzeSurfaceDetail(input.Texcoord0.xy, duvX, duvY, albedo.rgb, N, hasNormal, detailWeight, hasCompanionMaps, p3Scale, needCavity);
 
     if (hasNormMap || hasSpecMap)
     {
@@ -440,6 +557,7 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
             // Single cavity AO without double-multiplying procedural crevice dip
             float aoScale = hasCompanionMaps ? 1.0 : 0.65;
             sd.albedo = saturate(sd.albedo * lerp(1.0, lerp(0.72, 1.00, cavityAO), saturate(sd.detailFade * p3Scale * aoScale)));
+            sd.cavityMask = max(sd.cavityMask, saturate((1.0 - cavityAO) * 1.35) * sd.detailFade);
         }
 
         if (hasNormMap && hasNormal && sd.reliefFade > 0.01 && p3Scale > 0.001)
@@ -498,8 +616,14 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
         float3 Nmicro = sd.microNormal;
         float NdotV = saturate(dot(Nmicro, V));
 
-        // View-up hemisphere micro-relief replaces camera-headlight bevel
-        float3 viewUp = normalize(mul(float3(0.0, 1.0, 0.0), (float3x3)View));
+        // View-up hemisphere micro-relief replaces camera-headlight bevel.
+        // Why NOT: do not simplify to unguarded normalize(mul(..., View)) — an unforwarded zero View
+        // matrix would produce NaN and collapse litEnv to black via saturate(NaN) == 0.
+        float3 rawViewUp = mul(float3(0.0, 1.0, 0.0), (float3x3)View);
+        float viewUpLenSq = dot(rawViewUp, rawViewUp);
+        float3 viewUp = (viewUpLenSq > 1e-6)
+            ? (rawViewUp * rsqrt(viewUpLenSq))
+            : float3(0.0, 0.80, 0.60);
         float worldUpY = dot(Nmicro, viewUp);
         float skyRelief = worldUpY - dot(N, viewUp);
         litEnv *= saturate(1.0 + skyRelief * (0.22 * sd.reliefFade * p3Scale));
@@ -544,7 +668,7 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
                 float HdotV = saturate(dot(H, V));
                 float fresnel = F0 + (1.0 - F0) * pow(1.0 - HdotV, 5.0);
                 float ndh = max(dot(Nmicro, H), 0.0);
-                float ggx = EvaluateGgxLobe(ndh, effSmoothness);
+                float ggx = EvaluateGgxLobe(ndh, effSmoothness, gc.geomRoughness2);
                 float termMask = saturate(ndlRaw * 2.5 + 0.15);
                 float specShadowMask = smoothstep(0.25, 0.85, dirShadowAtten);
                 float specScalar = ggx * matScale * fresnel * termMask * detailWeight * p3Scale * specShadowMask;
@@ -585,7 +709,7 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
             float fresnelEnv = F0 + (1.0 - F0) * pow(1.0 - NdotV, 3.5);
             float specGate = lerp(0.14, 1.0, effSmoothness);
             float sheenMask = saturate(0.35 + 0.65 * sd.reliefFade);
-            specAdd += envCol * surfTint * (fresnelEnv * specGate * iblScale * 0.48 * sheenMask * (0.45 + 0.55 * dirShadowAtten));
+            specAdd += envCol * surfTint * (fresnelEnv * specGate * iblScale * 0.48 * sheenMask * (0.45 + 0.55 * dirShadowAtten) * gc.envAaAtten);
             litEnv += envCol * (sd.metalMask * 0.24 * iblScale * sheenMask);
         }
 
@@ -598,20 +722,49 @@ float4 ShadeDiffPass(VS_OUTPUT input, bool doAlphaReject)
             AccumulatePointLightRelief(
                 PointLight0_Position, PointLight0_Diffuse.rgb, PointLight0_Specular.rgb,
                 PointLight0_Range, PointLight0_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint,
                 sd.reliefFade, detailWeight, pointReliefSum, pointSpecSum);
             AccumulatePointLightRelief(
                 PointLight1_Position, PointLight1_Diffuse.rgb, PointLight1_Specular.rgb,
                 PointLight1_Range, PointLight1_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint,
                 sd.reliefFade, detailWeight, pointReliefSum, pointSpecSum);
             AccumulatePointLightRelief(
                 PointLight2_Position, PointLight2_Diffuse.rgb, PointLight2_Specular.rgb,
                 PointLight2_Range, PointLight2_Attenuation,
-                Pview, N, Nmicro, V, effSmoothness, F0, matScale, surfTint,
+                Pview, N, Nmicro, V, effSmoothness, gc.geomRoughness2, F0, matScale, surfTint,
                 sd.reliefFade, detailWeight, pointReliefSum, pointSpecSum);
             litEnv = max(litEnv + pointReliefSum * (afPointScale * 0.75), float3(0.0, 0.0, 0.0));
             specAdd += pointSpecSum * afPointScale;
+        }
+
+        // Direction B: High-pass 3D Convexity Dry-Brush Highlight & Dual-Source Cavity/Seam Darkening
+        float combinedCrevice = saturate(max(gc.concave, sd.cavityMask * 0.92) + min(gc.concave, sd.cavityMask) * 0.25);
+        if (gc.convex > 0.001 || combinedCrevice > 0.001)
+        {
+            float upDot = saturate(dot(N, viewUp) * 0.5 + 0.5);
+            float upBias = lerp(0.20, 1.15, upDot * upDot);
+            if (gc.convex > 0.001 && p3CurvatureParams.x > 0.005)
+            {
+                float edgeAmt = gc.convex * p3CurvatureParams.x * upBias;
+                float albedoLum = dot(sd.albedo, float3(0.299, 0.587, 0.114));
+                float lumHeadroom = saturate((1.05 - albedoLum) * 2.2);
+                float litMask = saturate(dot(litEnv, float3(0.299, 0.587, 0.114)) * 1.45);
+                // Hue-preserving lift for stone/wood/cloth; crisp metallic silver wear for metal edges
+                float3 chromaLift = saturate(sd.albedo * 1.65 + sd.albedo * sd.albedo * 0.35 + float3(0.05, 0.045, 0.04));
+                float3 metalWear = lerp(chromaLift, float3(0.98, 0.96, 0.92), 0.65);
+                float3 edgeTint = lerp(chromaLift, metalWear, sd.metalMask);
+                float dryBlend = saturate(edgeAmt * lerp(0.32, 0.56, sd.metalMask) * lumHeadroom * litMask);
+                sd.albedo = lerp(sd.albedo, edgeTint, dryBlend);
+                specAdd += edgeTint * litEnv * (edgeAmt * lerp(0.10, 0.34, sd.metalMask) * (0.40 + 0.60 * dirShadowAtten));
+            }
+            if (combinedCrevice > 0.001 && p3CurvatureParams.y > 0.005)
+            {
+                float creviceWeight = doAlphaReject ? 0.35 : 1.0;
+                float creviceDark = min(combinedCrevice * p3CurvatureParams.y * 0.56 * creviceWeight, 0.72);
+                litEnv *= (1.0 - creviceDark);
+                specAdd *= (1.0 - creviceDark * 0.75);
+            }
         }
     }
 

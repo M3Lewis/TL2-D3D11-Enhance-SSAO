@@ -34,9 +34,11 @@ constexpr uintptr_t kRvaGetFixedFuncShaderSource = 0x352B0;
 constexpr uintptr_t kRvaSetFixedFuncParams = 0x37ED0;
 constexpr uintptr_t kRvaRenderBindSrvs = 0x179FF;
 
-// Exported symbol in OgreMain.dll (resolved dynamically via GetProcAddress)
+// Exported symbols in OgreMain.dll (resolved dynamically via GetProcAddress)
 constexpr char kSymSceneMgrSetPass[] =
     "?_setPass@SceneManager@Ogre@@UEAAPEBVPass@2@PEBV32@_N1@Z";
+constexpr char kSymOgreLogMessage[] =
+    "?logMessage@Log@Ogre@@QEAAXAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@W4LogMessageLevel@2@_N@Z";
 
 // Verified D3D11RenderSystem / D3D11Texture offsets
 constexpr uintptr_t kRsOffDeviceContext = 0x03D0;
@@ -75,6 +77,8 @@ constexpr uint8_t kScanSetFfParams[24] = {
     0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8D, 0xA8, 0x88, 0xFE, 0xFF};
 constexpr uint8_t kExpectedRenderBindSrvs[16] = {
     0x49, 0x8B, 0x8F, 0xD0, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x45, 0x33, 0xC9, 0x45, 0x33, 0xC0};
+constexpr uint8_t kExpectedOgreLogMessage[16] = {
+    0x48, 0x8B, 0xC4, 0x48, 0x89, 0x70, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60};
 
 // Ogre ABI compatible POD layouts (MSVC x64 /MD)
 struct OgreSharedPtr {
@@ -277,14 +281,18 @@ OgreApiTable g_api{};
 Phase3Toggles g_toggles{};
 Phase3LogFn g_log = nullptr;
 
+using OgreLogMessageFn = void(__fastcall*)(void* self, const void* msvc_str_msg, int lml, uint8_t mask_debug);
+
 Detour64 g_detour_get_sampler;
 Detour64 g_detour_set_pass;
+Detour64 g_detour_ogre_log;
 Detour64 g_detour_get_shader_src;
 Detour64 g_detour_set_ff_params;
 RawPatch64 g_patch_render_bind_srvs;
 
 GetOrCreateSamplerStateFn g_orig_get_sampler = nullptr;
 SceneMgrSetPassFn g_orig_set_pass = nullptr;
+OgreLogMessageFn g_orig_ogre_log = nullptr;
 GetFfShaderSourceFn g_orig_get_shader_src = nullptr;
 SetFfProgramsParamsFn g_orig_set_ff_params = nullptr;
 
@@ -349,6 +357,7 @@ std::atomic<bool> g_runtime_enhance_enabled{true};
 std::atomic<bool> g_f11_enhance_enabled{true};
 std::atomic<bool> g_p0_rimlit_enhance_enabled{true};
 std::atomic<bool> g_phase3_ibl_wrap_enabled{true};
+std::atomic<bool> g_phase3_curvature_enabled{true};
 std::atomic<bool> g_frame_water_pass_hint{false};
 std::atomic<int> g_p2_filter_preset{1};
 std::atomic<int> g_phase3_strength_pct{100};
@@ -356,6 +365,8 @@ std::atomic<int> g_f11_point_light_strength_pct{100};
 std::atomic<int> g_p0_rimlit_strength_pct{100};
 std::atomic<int> g_p2_filter_strength_pct{100};
 std::atomic<int> g_phase3_ibl_wrap_strength_pct{100};
+std::atomic<int> g_phase3_curv_highlight_pct{100};
+std::atomic<int> g_phase3_curv_crevice_pct{100};
 std::atomic<uint64_t> g_p2_bloom_last_tick_ms{0};
 std::atomic<uint64_t> g_p2_fxaa_last_tick_ms{0};
 std::atomic<Phase3PassObserverFn> g_pass_observer{nullptr};
@@ -862,8 +873,47 @@ std::atomic<uint32_t> g_frame_rain_hits{0};
 std::atomic<uint64_t> g_recent_drop_window_ms{0};
 std::atomic<uint32_t> g_recent_drop_count{0};
 std::atomic<uint64_t> g_last_desert_tex_tick_ms{0};
-std::atomic<uint64_t> g_last_main_menu_tex_tick_ms{0};
+std::atomic<uint64_t> g_main_present_seq{1};
+std::atomic<uint64_t> g_last_main_menu_present_seq{0};
+std::atomic<bool> g_ogre_log_hooked{false};
+std::atomic<int> g_active_layout_kind{static_cast<int>(ActiveLayoutKind::Unknown)};
+std::atomic<uintptr_t> g_warmup_level_ptr{0};
+std::atomic<uint32_t> g_warmup_presents{0};
 std::atomic<float> g_effective_rain_strength{0.0f};
+
+struct OgreLogStringRaw {
+    union {
+        char buf[16];
+        const char* ptr;
+    } u;
+    size_t size;
+    size_t res;
+
+    std::string_view View() const {
+        if (size == 0 || size > 4096U || res < size) {
+            return {};
+        }
+        const char* p = (res > 0xFULL) ? u.ptr : u.buf;
+        return p ? std::string_view(p, size) : std::string_view{};
+    }
+};
+static_assert(sizeof(OgreLogStringRaw) == 32, "MSVC x64 std::string must be 32 bytes");
+
+void __fastcall HookOgreLogMessage(void* self, const void* msvc_str_msg, int lml, uint8_t mask_debug) {
+    if (msvc_str_msg) {
+        const auto* raw = reinterpret_cast<const OgreLogStringRaw*>(msvc_str_msg);
+        const std::string_view sv = raw->View();
+        if (!sv.empty()) {
+            const ActiveLayoutKind kind = ClassifyOgreLayoutLogMessage(sv);
+            if (kind != ActiveLayoutKind::Unknown) {
+                g_active_layout_kind.store(static_cast<int>(kind), std::memory_order_relaxed);
+            }
+        }
+    }
+    if (g_orig_ogre_log) {
+        g_orig_ogre_log(self, msvc_str_msg, lml, mask_debug);
+    }
+}
 
 void RecordRainParticleObservation(std::string_view tex_name) {
     const RainParticleType type = ClassifyRainParticleTexture(tex_name);
@@ -1565,6 +1615,21 @@ void ApplyPassFogAndAlphaToExplicitPs(
             tod_sky);
         const float ibl_sky_param[4] = {tod_sky[0], tod_sky[1], tod_sky[2], ibl_scale};
         WriteExplicitPsNamedFloat4(ps_params, "p3IblSky", ibl_sky_param);
+
+        // Direction B: 3D Geometric Derivative Curvature & Specular AA (isolated from Main Menu & level warmup)
+        const bool curv_active = g_phase3_curvature_enabled.load(std::memory_order_relaxed) &&
+                                 IsCurrentLevelWarmedUp() && !IsMainMenuActive();
+        const float curv_params[4] = {
+            curv_active
+                ? (static_cast<float>((std::clamp)(g_phase3_curv_highlight_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+                : 0.0f,
+            curv_active
+                ? (static_cast<float>((std::clamp)(g_phase3_curv_crevice_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+                : 0.0f,
+            curv_active ? 1.0f : 0.0f,
+            0.0f,
+        };
+        WriteExplicitPsNamedFloat4(ps_params, "p3CurvatureParams", curv_params);
     }
 
     const float fc[4] = {fog_color.r, fog_color.g, fog_color.b, fog_color.a};
@@ -2067,7 +2132,9 @@ const void* __fastcall HookSceneManagerSetPass(
                 g_last_desert_tex_tick_ms.store(::GetTickCount64(), std::memory_order_relaxed);
             }
             if (IsMainMenuEnvironmentTexture(tex_name)) {
-                g_last_main_menu_tex_tick_ms.store(::GetTickCount64(), std::memory_order_relaxed);
+                g_last_main_menu_present_seq.store(
+                    g_main_present_seq.load(std::memory_order_relaxed),
+                    std::memory_order_relaxed);
             }
         }
     }
@@ -2313,18 +2380,42 @@ bool IsDesertSceneActive() {
     return (now >= last && (now - last) <= 3500ULL);
 }
 
+void NotifyMainSwapBuffersPresented() {
+    g_main_present_seq.fetch_add(1ULL, std::memory_order_relaxed);
+    const uintptr_t cur_level = GetActiveGameLevelPtr();
+    uintptr_t tracked = g_warmup_level_ptr.load(std::memory_order_relaxed);
+    uint32_t presents = g_warmup_presents.load(std::memory_order_relaxed);
+    UpdateLevelPresentWarmup(cur_level, tracked, presents);
+    g_warmup_level_ptr.store(tracked, std::memory_order_relaxed);
+    g_warmup_presents.store(presents, std::memory_order_relaxed);
+}
+
+bool IsCurrentLevelWarmedUp() {
+    const uintptr_t cur_level = GetActiveGameLevelPtr();
+    const uintptr_t tracked = g_warmup_level_ptr.load(std::memory_order_relaxed);
+    const uint32_t presents = g_warmup_presents.load(std::memory_order_relaxed);
+    return IsLevelPresentWarmupReady(cur_level, tracked, presents);
+}
+
+ActiveLayoutKind GetActiveLayoutKind() {
+    return static_cast<ActiveLayoutKind>(g_active_layout_kind.load(std::memory_order_relaxed));
+}
+
+uint64_t GetMainPresentSeq() {
+    return g_main_present_seq.load(std::memory_order_relaxed);
+}
+
+uint64_t GetLastMainMenuPresentSeq() {
+    return g_last_main_menu_present_seq.load(std::memory_order_relaxed);
+}
+
 bool IsMainMenuActive() {
-    if (!IsActiveGameLevelLoaded()) {
-        return true;
-    }
-    const uint64_t last = g_last_main_menu_tex_tick_ms.load(std::memory_order_relaxed);
-    if (last > 0) {
-        const uint64_t now = ::GetTickCount64();
-        if (now >= last && (now - last) <= 3500ULL) {
-            return true;
-        }
-    }
-    return false;
+    const uintptr_t cur_level = GetActiveGameLevelPtr();
+    const bool log_hooked = g_ogre_log_hooked.load(std::memory_order_relaxed);
+    const ActiveLayoutKind layout_kind = GetActiveLayoutKind();
+    const uint64_t cur_seq = g_main_present_seq.load(std::memory_order_relaxed);
+    const uint64_t last_menu_seq = g_last_main_menu_present_seq.load(std::memory_order_relaxed);
+    return EvaluateMainMenuActiveState(cur_level, log_hooked, layout_kind, cur_seq, last_menu_seq);
 }
 
 float UpdateRainWetnessPerFrame() {
@@ -2479,11 +2570,27 @@ bool InstallPhase3ScenePipeline(void* d3d11_base, void* ogre_main_base, Phase3Lo
         }
     }
 
+    void* ogre_log_target = reinterpret_cast<void*>(::GetProcAddress(ogre_mod, kSymOgreLogMessage));
+    void* orig_ogre_log = nullptr;
+    const bool ogre_log_ok = ogre_log_target && g_detour_ogre_log.Install(
+        ogre_log_target,
+        kExpectedOgreLogMessage,
+        sizeof(kExpectedOgreLogMessage),
+        reinterpret_cast<void*>(&HookOgreLogMessage),
+        &orig_ogre_log);
+    if (ogre_log_ok) {
+        g_orig_ogre_log = reinterpret_cast<OgreLogMessageFn>(orig_ogre_log);
+    } else if (g_log) {
+        g_log("[RouteB][Phase3] WARNING: Failed detour on Ogre::Log::logMessage (addr=%p); falling back to present-seq menu detection.", ogre_log_target);
+    }
+    g_ogre_log_hooked.store(ogre_log_ok, std::memory_order_relaxed);
+
     g_hooked.store(set_pass_ok, std::memory_order_relaxed);
     if (g_log) {
         g_log(
-            "[RouteB][Phase3] Scene pipeline status (setPass=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
+            "[RouteB][Phase3] Scene pipeline status (setPass=%d ogreLog=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
             set_pass_ok ? 1 : 0,
+            ogre_log_ok ? 1 : 0,
             shader_src_ok ? 1 : 0,
             set_ff_ok ? 1 : 0,
             ff_manual_ok ? 1 : 0,
@@ -2502,6 +2609,12 @@ void RemovePhase3ScenePipeline() {
     g_pass_observer.store(nullptr, std::memory_order_release);
     g_hooked.store(false, std::memory_order_relaxed);
     g_sampler_hooked.store(false, std::memory_order_relaxed);
+    g_ogre_log_hooked.store(false, std::memory_order_relaxed);
+    g_active_layout_kind.store(static_cast<int>(ActiveLayoutKind::Unknown), std::memory_order_relaxed);
+    g_main_present_seq.store(1ULL, std::memory_order_relaxed);
+    g_last_main_menu_present_seq.store(0ULL, std::memory_order_relaxed);
+    g_warmup_level_ptr.store(0, std::memory_order_relaxed);
+    g_warmup_presents.store(0, std::memory_order_relaxed);
     SetActiveExplicitPsForwardTarget(0);
     g_active_binding = {};
 
@@ -2514,6 +2627,8 @@ void RemovePhase3ScenePipeline() {
     RemoveFixedFuncManualUniforms();
     g_detour_set_ff_params.Remove();
     g_detour_get_shader_src.Remove();
+    g_detour_ogre_log.Remove();
+    g_orig_ogre_log = nullptr;
     g_detour_set_pass.Remove();
 
     for (auto& slot : g_slots) {
@@ -2756,6 +2871,37 @@ void SetPhase3IblWrapStrengthPct(int pct) {
 
 int GetPhase3IblWrapStrengthPct() {
     return (std::clamp)(g_phase3_ibl_wrap_strength_pct.load(std::memory_order_relaxed), 0, 200);
+}
+
+void SetPhase3CurvatureEnabled(bool enabled) {
+    g_phase3_curvature_enabled.store(enabled, std::memory_order_relaxed);
+}
+
+bool IsPhase3CurvatureEnabled() {
+    return g_phase3_curvature_enabled.load(std::memory_order_relaxed);
+}
+
+bool TogglePhase3Curvature() {
+    bool expected = g_phase3_curvature_enabled.load(std::memory_order_relaxed);
+    while (!g_phase3_curvature_enabled.compare_exchange_weak(expected, !expected, std::memory_order_relaxed)) {
+    }
+    return !expected;
+}
+
+void SetPhase3CurvHighlightPct(int pct) {
+    g_phase3_curv_highlight_pct.store((std::clamp)(pct, 0, 200), std::memory_order_relaxed);
+}
+
+int GetPhase3CurvHighlightPct() {
+    return (std::clamp)(g_phase3_curv_highlight_pct.load(std::memory_order_relaxed), 0, 200);
+}
+
+void SetPhase3CurvCrevicePct(int pct) {
+    g_phase3_curv_crevice_pct.store((std::clamp)(pct, 0, 200), std::memory_order_relaxed);
+}
+
+int GetPhase3CurvCrevicePct() {
+    return (std::clamp)(g_phase3_curv_crevice_pct.load(std::memory_order_relaxed), 0, 200);
 }
 
 bool WasP2PostShaderSeenRecently() {

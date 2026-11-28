@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace routeb {
 
@@ -184,8 +185,124 @@ bool TogglePhase3IblWrap();
 void SetPhase3IblWrapStrengthPct(int pct);
 int GetPhase3IblWrapStrengthPct();
 
+void SetPhase3CurvatureEnabled(bool enabled);
+bool IsPhase3CurvatureEnabled();
+bool TogglePhase3Curvature();
+void SetPhase3CurvHighlightPct(int pct);
+int GetPhase3CurvHighlightPct();
+void SetPhase3CurvCrevicePct(int pct);
+int GetPhase3CurvCrevicePct();
+
 bool WasP2PostShaderSeenRecently();
 bool ConsumeFrameWaterPassHint();
+
+enum class ActiveLayoutKind : int {
+    Unknown = 0,
+    MainMenu = 1,
+    Gameplay = 2,
+};
+
+// Parses Ogre.log lines emitted by Torchlight II on EVERY active level load (all 4 Acts'
+// randomized main menus AND all gameplay towns/dungeons/resumed saves):
+//   "Layout Chunk 0 has path MEDIA/LAYOUTS/MAINMENUS/1X1SINGLE_ROOM_TOWN4/MAINMENU_TOWN4_LM.LAYOUT" -> MainMenu
+//   "Layout Chunk 0 has path MEDIA/LAYOUTS/ACT1_TOWN/1X1SINGLE_ROOM_A/ACT1_TOWN.LAYOUT"             -> Gameplay
+// Returns Unknown for unrelated log lines (caller must preserve current state).
+inline ActiveLayoutKind ClassifyOgreLayoutLogMessage(std::string_view msg) {
+    constexpr std::string_view kPrefix = "Layout Chunk 0 has path ";
+    const size_t pos = msg.find(kPrefix);
+    if (pos == std::string_view::npos) {
+        return ActiveLayoutKind::Unknown;
+    }
+    const std::string_view path = msg.substr(pos + kPrefix.size());
+    if (path.empty()) {
+        return ActiveLayoutKind::Unknown;
+    }
+    constexpr char kNeedle[] = "mainmenu";
+    constexpr size_t kNeedleLen = 8;
+    if (path.size() >= kNeedleLen) {
+        for (size_t i = 0; i + kNeedleLen <= path.size(); ++i) {
+            bool match = true;
+            for (size_t j = 0; j < kNeedleLen; ++j) {
+                unsigned char c = static_cast<unsigned char>(path[i + j]);
+                if (c >= 'A' && c <= 'Z') {
+                    c = static_cast<unsigned char>(c - 'A' + 'a');
+                }
+                if (c != static_cast<unsigned char>(kNeedle[j])) {
+                    match = false;
+                    break;
+                }
+            }
+            if (match) {
+                return ActiveLayoutKind::MainMenu;
+            }
+        }
+    }
+    return ActiveLayoutKind::Gameplay;
+}
+
+// Why NOT: do not rely solely on 3D scene texture names ("mainmenu") or GetActiveGameLevelPtr() —
+// (1) Randomized main menus like Act 4 MAINMENU_TOWN4_LM.LAYOUT (Dwarvenlab) contain ZERO
+//     3D textures named "mainmenu", letting Ink/SMAA/SSR leak onto the main menu and causing
+//     white diagonal triangle / white top-left button artifacts;
+// (2) GetActiveLevel() is non-null on main menus and may reuse the same address in gameplay.
+// Hooking Ogre::Log::logMessage captures "Layout Chunk 0 has path ..." BEFORE frame 0 of EVERY
+// main menu (Acts 1-4) and EVERY gameplay level with 100% accuracy; the present-sequence window
+// remains only as fallback if the log hook is unavailable.
+constexpr uint64_t kMainMenuPresentGraceFrames = 4ULL;
+
+inline bool EvaluateMainMenuActiveState(
+    uintptr_t cur_level_ptr,
+    bool layout_hook_active,
+    ActiveLayoutKind layout_kind,
+    uint64_t cur_present_seq,
+    uint64_t last_menu_present_seq) {
+    if (cur_level_ptr == 0) {
+        return true;
+    }
+    if (layout_hook_active) {
+        return layout_kind != ActiveLayoutKind::Gameplay;
+    }
+    if (last_menu_present_seq == 0) {
+        return false;
+    }
+    return (cur_present_seq >= last_menu_present_seq) &&
+           ((cur_present_seq - last_menu_present_seq) <= kMainMenuPresentGraceFrames);
+}
+
+// Why NOT: do not dispatch SMAA/RouteC/WaterHook on frame 0..1 of a newly loaded level —
+// waiting for 2 successful swapBuffers lets startup Fullscreen Switch finish before touching
+// the SwapChain BackBuffer (prevents AMD DXGI 0x887A0020) and gives fallback paths a full frame.
+inline void UpdateLevelPresentWarmup(
+    uintptr_t cur_level_ptr,
+    uintptr_t& tracked_level_ptr,
+    uint32_t& completed_presents) {
+    if (cur_level_ptr == 0) {
+        tracked_level_ptr = 0;
+        completed_presents = 0;
+        return;
+    }
+    if (cur_level_ptr != tracked_level_ptr) {
+        tracked_level_ptr = cur_level_ptr;
+        completed_presents = 1;
+        return;
+    }
+    if (completed_presents < 16U) {
+        ++completed_presents;
+    }
+}
+
+inline bool IsLevelPresentWarmupReady(
+    uintptr_t cur_level_ptr,
+    uintptr_t tracked_level_ptr,
+    uint32_t completed_presents) {
+    return cur_level_ptr != 0 && cur_level_ptr == tracked_level_ptr && completed_presents >= 2U;
+}
+
+void NotifyMainSwapBuffersPresented();
+bool IsCurrentLevelWarmedUp();
+ActiveLayoutKind GetActiveLayoutKind();
+uint64_t GetMainPresentSeq();
+uint64_t GetLastMainMenuPresentSeq();
 
 bool IsDynamicRainRecentlyObserved();
 bool IsDesertSceneActive();

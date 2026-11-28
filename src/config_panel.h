@@ -50,6 +50,10 @@ struct VisualConfig {
     int ink_silhouette_pct = 100;      // 0..100 (%)
     int ink_weight_pct = 200;          // 50..200 (%)
 
+    bool curv_drybrush_enabled = true; // Direction B: 3D geometric curvature dry-brush + specular AA
+    int curv_highlight_pct = 100;      // 0..200 (%)
+    int curv_crevice_pct = 100;        // 0..200 (%)
+
     bool operator==(const VisualConfig& other) const = default;
 };
 

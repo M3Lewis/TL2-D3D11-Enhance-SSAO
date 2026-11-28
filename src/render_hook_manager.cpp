@@ -688,6 +688,9 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
     if (frame.ao_injected || !frame.ao_eligible || frame.world_geom_draws == 0) {
         return;
     }
+    if (!IsCurrentLevelWarmedUp()) {
+        return;
+    }
     const bool ao_on = g_ao_runtime_enabled.load(std::memory_order_relaxed);
     const int dbg_mode = ao_on ? g_ao_debug_mode.load(std::memory_order_relaxed) : -1;
     const bool is_menu = IsMainMenuActive();
@@ -793,7 +796,7 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
     if (g_log && log_idx < 8) {
         const auto d3d_st = GetRouteCD3DStats();
         g_log(
-            "[RouteC][C1][Dispatch #%u] ok=%d rt=\"%s\" trig=%s q=%u vp=(%d,%d,%dx%d) draws=%u tex=%ux%u rtvFmt=%u dsvTexFmt=%u",
+            "[RouteC][C1][Dispatch #%u] ok=%d rt=\"%s\" trig=%s q=%u vp=(%d,%d,%dx%d) draws=%u tex=%ux%u rtvFmt=%u dsvTexFmt=%u menu=%d ink=%d",
             log_idx + 1,
             ok ? 1 : 0,
             frame.rt_name,
@@ -807,7 +810,9 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
             d3d_st.last_tex_w,
             d3d_st.last_tex_h,
             d3d_st.last_rtv_fmt,
-            d3d_st.last_dsv_tex_fmt);
+            d3d_st.last_dsv_tex_fmt,
+            is_menu ? 1 : 0,
+            req.ink_preset);
     }
 
     SafeRelease(ctx);
@@ -817,6 +822,9 @@ void TryDispatchPostWorldForFrame(ActiveSceneFrame& frame) {
     SetWorldWaterCaptureOpen(false);
     SetWaterPassActive(false);
     if (frame.post_world_injected || !frame.ao_eligible || frame.world_geom_draws == 0) {
+        return;
+    }
+    if (!IsCurrentLevelWarmedUp()) {
         return;
     }
     const bool ao_on = g_ao_runtime_enabled.load(std::memory_order_relaxed);
@@ -913,8 +921,8 @@ void TryDispatchSmaaForFrame(ActiveSceneFrame& frame) {
     if (frame.smaa_injected || !frame.ao_eligible || frame.world_geom_draws == 0) {
         return;
     }
-    // Isolate Main Menu from post-world SMAA full-target passes to keep UI/menu clean.
-    if (IsMainMenuActive()) {
+    // Isolate Main Menu & newly loaded level warmup frames from post-world SMAA full-target passes.
+    if (!IsCurrentLevelWarmedUp() || IsMainMenuActive()) {
         return;
     }
     const int smaa_mode = GetSmaaMode();
@@ -1111,6 +1119,7 @@ void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
         try {
             g_orig_swap_buffers(rw, wait_for_vsync);
             s_consecutive_swap_errors.store(0, std::memory_order_relaxed);
+            NotifyMainSwapBuffersPresented();
         } catch (const std::exception& ex) {
             const uint32_t fail_cnt = s_consecutive_swap_errors.fetch_add(1, std::memory_order_relaxed) + 1;
             const HRESULT removed = QueryDeviceRemovedReasonFromRw(rw);
@@ -1290,8 +1299,9 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
         ResetCapturedDirectionalLight();
         SetWaterPassActive(false);
         const bool main_menu = IsMainMenuActive();
+        const bool level_warmed = IsCurrentLevelWarmedUp();
         const bool ssr_enabled = IsP2SsrEnabled();
-        const bool can_capture_water = ssr_enabled && !main_menu;
+        const bool can_capture_water = ssr_enabled && level_warmed && !main_menu;
         SetWorldWaterCaptureOpen(can_capture_water);
 
         ID3D11DeviceContext* ctx = nullptr;
@@ -1931,7 +1941,7 @@ void LogPipelineSurveySummary(PostLogFn logger) {
     const auto d3d_st = GetPostRenderStats();
     const auto smaa_st = GetSmaaStats();
     logger(
-        "[RouteC][C2][Stats] debugMode=%d smaa=%d smaaExec=%llu ok=%llu skipNoOm=%llu skipFmt=%llu skipFail=%llu depthRebuilds=%u lastTex=%ux%u rtvFmt=%u dsvTexFmt=%u msaa=%ux shadersReady=%d rainObs=%d desert=%d menu=%d rainStr=%.2f",
+        "[RouteC][C2][Stats] debugMode=%d smaa=%d smaaExec=%llu ok=%llu skipNoOm=%llu skipFmt=%llu skipFail=%llu depthRebuilds=%u lastTex=%ux%u rtvFmt=%u dsvTexFmt=%u msaa=%ux shadersReady=%d rainObs=%d desert=%d menu=%d layout=%d warmed=%d pres=%llu menuSeq=%llu ink=%d rainStr=%.2f",
         g_ao_debug_mode.load(std::memory_order_relaxed),
         GetSmaaMode(),
         static_cast<unsigned long long>(smaa_st.executed),
@@ -1949,6 +1959,11 @@ void LogPipelineSurveySummary(PostLogFn logger) {
         IsDynamicRainRecentlyObserved() ? 1 : 0,
         IsDesertSceneActive() ? 1 : 0,
         IsMainMenuActive() ? 1 : 0,
+        static_cast<int>(GetActiveLayoutKind()),
+        IsCurrentLevelWarmedUp() ? 1 : 0,
+        static_cast<unsigned long long>(GetMainPresentSeq()),
+        static_cast<unsigned long long>(GetLastMainMenuPresentSeq()),
+        GetInkPreset(),
         GetEffectiveRainStrength());
     logger(
         "[WaterFunnel] setPass=%llu drawActive=%llu gateOpen=%llu canReplay=%llu bindOk=%llu",

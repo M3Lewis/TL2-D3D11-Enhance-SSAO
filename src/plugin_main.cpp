@@ -11,6 +11,7 @@
 #include "config_panel.h"
 #include "dxbc_cache.h"
 #include "fixed_func_manual_uniforms.h"
+#include "game_time_weather.h"
 #include "hlsl_cbuffer_fastpath.h"
 #include "hook_utils.h"
 #include "phase3_scene_pipeline.h"
@@ -595,6 +596,8 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
     routeb::SetPhase3CurvatureEnabled(true);
     routeb::SetPhase3CurvHighlightPct(235); // clamps to 200
     routeb::SetPhase3CurvCrevicePct(-15);   // clamps to 0
+    routeb::SetWeatherRainEnabled(true);
+    routeb::SetWeatherRainStrengthPct(145);
     if (routeb::GetUiLanguage() != routeb::DetectSystemDefaultUiLanguage()) {
         return 15;
     }
@@ -661,7 +664,8 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
         applied.n5_ibl_wrap_strength != 175 ||
         applied.ink_preset != 3 || applied.ink_tint_mode != 2 ||
         applied.ink_silhouette_pct != 100 || applied.ink_weight_pct != 200 ||
-        applied.curv_highlight_pct != 200 || applied.curv_crevice_pct != 0) {
+        applied.curv_highlight_pct != 200 || applied.curv_crevice_pct != 0 ||
+        !applied.weather_rain_enabled || applied.weather_rain_strength != 145) {
         return 6;
     }
 

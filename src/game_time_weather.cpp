@@ -29,21 +29,16 @@ using FnEditorSetTimeOfDay = void (__fastcall *)(float);
 using FnEditorGetTimeOfDay = float (__fastcall *)();
 using FnEditorSetUpdateTimeOfDay = void (__fastcall *)(bool);
 using FnEditorSetTimeOfDayMult = void (__fastcall *)(float);
-using FnEditorSetShowWeatherEffects = void (__fastcall *)(bool);
-using FnEditorGetShowWeatherEffects = bool (__fastcall *)();
 using FnGetActiveLevel = void* (__fastcall *)();
 
 static FnEditorSetTimeOfDay g_fnSetTimeOfDay = nullptr;
 static FnEditorGetTimeOfDay g_fnGetTimeOfDay = nullptr;
 static FnEditorSetUpdateTimeOfDay g_fnSetUpdateTimeOfDay = nullptr;
 static FnEditorSetTimeOfDayMult g_fnSetTimeOfDayMult = nullptr;
-static FnEditorSetShowWeatherEffects g_fnSetShowWeather = nullptr;
-static FnEditorGetShowWeatherEffects g_fnGetShowWeather = nullptr;
 static FnGetActiveLevel g_fnGetActiveLevel = nullptr;
 static int32_t g_offTimeOfDay = -1;       // Expected 0x278C from machine code
-static int32_t g_offTimeOfDayMult = -1;   // Expected from SetTimeOfDayMult
-static int32_t g_offUpdateTimeOfDay = -1; // Expected from SetUpdateTimeOfDay
 static std::atomic<bool> g_engine_funcs_inited{false};
+static std::atomic<bool> g_tod_auto_synced{false};
 
 static void DumpBytes(const char* tag, const void* addr, size_t len) {
     if (!addr || !g_log) return;
@@ -203,12 +198,10 @@ void EnsureEngineWeatherTimeFuncs() {
         g_fnGetTimeOfDay = reinterpret_cast<FnEditorGetTimeOfDay>(::GetProcAddress(hExe, "EditorGetTimeOfDay"));
         g_fnSetUpdateTimeOfDay = reinterpret_cast<FnEditorSetUpdateTimeOfDay>(::GetProcAddress(hExe, "EditorSetUpdateTimeOfDay"));
         g_fnSetTimeOfDayMult = reinterpret_cast<FnEditorSetTimeOfDayMult>(::GetProcAddress(hExe, "EditorSetTimeOfDayMult"));
-        g_fnSetShowWeather = reinterpret_cast<FnEditorSetShowWeatherEffects>(::GetProcAddress(hExe, "EditorSetShowWeatherEffects"));
-        g_fnGetShowWeather = reinterpret_cast<FnEditorGetShowWeatherEffects>(::GetProcAddress(hExe, "EditorGetShowWeatherEffects"));
 
         if (g_log) {
-            g_log("[RouteC][TimeOfDay] Engine Weather/Time Funcs Init: hExe=%p Set=%p Get=%p SetUpd=%p SetMult=%p ShowWeather=%p",
-                  hExe, g_fnSetTimeOfDay, g_fnGetTimeOfDay, g_fnSetUpdateTimeOfDay, g_fnSetTimeOfDayMult, g_fnSetShowWeather);
+            g_log("[RouteC][TimeOfDay] Engine Weather/Time Funcs Init: hExe=%p Set=%p Get=%p SetUpd=%p SetMult=%p",
+                  hExe, g_fnSetTimeOfDay, g_fnGetTimeOfDay, g_fnSetUpdateTimeOfDay, g_fnSetTimeOfDayMult);
             if (g_fnSetTimeOfDay) {
                 const auto* b = reinterpret_cast<const uint8_t*>(g_fnSetTimeOfDay);
                 char hexbuf[256]{};
@@ -233,20 +226,10 @@ void EnsureEngineWeatherTimeFuncs() {
 
 void SetWeatherRainEnabled(bool enabled) {
     g_weather_rain_enabled.store(enabled, std::memory_order_relaxed);
-    EnsureEngineWeatherTimeFuncs();
-    if (g_fnSetShowWeather) {
-        DWORD excCode = 0;
-        __try {
-            g_fnSetShowWeather(enabled);
-            if (g_log) {
-                g_log("[RouteC][Weather] SetShowWeatherEffects(%d) invoked", enabled ? 1 : 0);
-            }
-        } __except (excCode = GetExceptionCode(), EXCEPTION_EXECUTE_HANDLER) {
-            if (g_log) {
-                g_log("[RouteC][Weather] EXCEPTION 0x%08X during SetShowWeatherEffects(%d)!", excCode, enabled ? 1 : 0);
-            }
-        }
-    }
+    // Why NOT: do not call EditorSetShowWeatherEffects here — preset switching and wet-ground
+    // toggling run mid-frame/rain; toggling native weather particles destroys/resets Ogre rain
+    // emitters and stretches diagonal rain/ribbon streaks across the viewport, and also disables
+    // vanilla rainfall when selecting built-in presets.
 }
 
 bool IsWeatherRainEnabled() {
@@ -268,9 +251,10 @@ int GetWeatherRainStrengthPct() {
 }
 
 void SetTimeOfDayHours(int hours) {
-    g_time_of_day_hours.store(hours, std::memory_order_relaxed);
+    const int prev_hours = g_time_of_day_hours.exchange(hours, std::memory_order_relaxed);
     EnsureEngineWeatherTimeFuncs();
     if (hours >= 0 && hours <= 24) {
+        g_tod_auto_synced.store(false, std::memory_order_relaxed);
         // Scheme C: Direct Write to ActiveLevel + 0x278C
         const bool direct_ok = DirectSetTimeOfDay(static_cast<float>(hours));
         if (!direct_ok && g_fnSetTimeOfDay) {
@@ -305,7 +289,11 @@ void SetTimeOfDayHours(int hours) {
             }
         }
     } else {
-        // -1: Auto / follow natural time
+        // -1: Auto / follow natural time; avoid spamming engine calls when already in unlocked Auto mode.
+        const bool was_auto_synced = g_tod_auto_synced.exchange(true, std::memory_order_relaxed);
+        if (was_auto_synced && prev_hours < 0 && !g_time_of_day_locked.load(std::memory_order_relaxed)) {
+            return;
+        }
         DWORD excCode = 0;
         __try {
             if (g_fnSetTimeOfDayMult) {
@@ -378,7 +366,15 @@ float GetEffectiveTimeOfDayFloat() {
 }
 
 void SetTimeOfDayLocked(bool locked) {
-    g_time_of_day_locked.store(locked, std::memory_order_relaxed);
+    const bool prev_locked = g_time_of_day_locked.exchange(locked, std::memory_order_relaxed);
+    if (locked) {
+        g_tod_auto_synced.store(false, std::memory_order_relaxed);
+    } else if (prev_locked) {
+        g_tod_auto_synced.store(false, std::memory_order_relaxed);
+    } else if (g_tod_auto_synced.load(std::memory_order_relaxed) &&
+               g_time_of_day_hours.load(std::memory_order_relaxed) < 0) {
+        return;
+    }
     EnsureEngineWeatherTimeFuncs();
     DWORD excCode = 0;
     __try {

@@ -291,6 +291,10 @@ int main() {
         std::printf("FAILED log check: Route C C2 logs missing\n");
         return 9;
     }
+    if (log.find("[RouteC][Weather] SetShowWeatherEffects(") != std::string::npos) {
+        std::printf("FAILED log check: preset/weather toggle must not invoke native EditorSetShowWeatherEffects\n");
+        return 12;
+    }
 
     ::FreeLibrary(plugin);
     ::FreeLibrary(d3d);

@@ -45,6 +45,11 @@ struct VisualConfig {
     int p2_lut_strength = 100;         // 0..200 (%)
     int n5_ibl_wrap_strength = 100;    // 0..200 (%)
 
+    int ink_preset = 0;                // 0=Off, 1=Fine, 2=Standard, 3=ComicBold, 4=Custom
+    int ink_tint_mode = 3;             // 0=AdaptiveMap, 1=WarmSepia, 2=CoolIndigo, 3=Charcoal
+    int ink_silhouette_pct = 100;      // 0..100 (%)
+    int ink_weight_pct = 200;          // 50..200 (%)
+
     bool operator==(const VisualConfig& other) const = default;
 };
 

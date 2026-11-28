@@ -81,7 +81,8 @@ using D3DX11CompileFromMemoryFn = HRESULT(WINAPI*)(
     HRESULT* pHResult);
 
 constexpr uint32_t kCacheMagic = 0x43425852U;  // 'RXBC'
-constexpr uint32_t kCacheVersion = 1U;
+// Version 2 invalidates any pre-32bb2fa stale DXBC blobs generated before FixedFunc COLOR0 repair was decoupled.
+constexpr uint32_t kCacheVersion = 2U;
 
 #pragma pack(push, 1)
 struct CacheFileHeader {

@@ -588,6 +588,10 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
     routeb::SetP2FilterStrengthPct(115);
     routeb::SetP2LutStrengthPct(90);
     routeb::SetPhase3IblWrapStrengthPct(175);
+    routeb::SetInkPreset(3);
+    routeb::SetInkTintMode(2);
+    routeb::SetInkSilhouettePct(135);       // clamps to 100
+    routeb::SetInkWeightPct(260);           // clamps to 200
     if (routeb::GetUiLanguage() != routeb::DetectSystemDefaultUiLanguage()) {
         return 15;
     }
@@ -629,7 +633,7 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
     if (vanilla.phase3_enhance || vanilla.af_point_enhance || vanilla.p0_rimlit_enhance ||
         vanilla.ao_enabled || vanilla.p0_sscs_enabled || vanilla.p1_soft_particles ||
         vanilla.p2_aerial_vignette || vanilla.p2_ssr_enabled || vanilla.n5_ibl_wrap_enabled ||
-        vanilla.p2_filter_preset != 0 || vanilla.p2_lut_preset != 0) {
+        vanilla.p2_filter_preset != 0 || vanilla.p2_lut_preset != 0 || vanilla.ink_preset != 0) {
         return 4;
     }
 
@@ -647,7 +651,9 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
         applied.p0_sscs_strength != 120 || applied.p1_soft_strength != 160 ||
         applied.p2_aerial_strength != 75 || applied.p2_ssr_strength != 200 ||
         applied.p2_filter_strength != 115 || applied.p2_lut_strength != 90 ||
-        applied.n5_ibl_wrap_strength != 175) {
+        applied.n5_ibl_wrap_strength != 175 ||
+        applied.ink_preset != 3 || applied.ink_tint_mode != 2 ||
+        applied.ink_silhouette_pct != 100 || applied.ink_weight_pct != 200) {
         return 6;
     }
 

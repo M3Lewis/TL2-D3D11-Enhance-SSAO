@@ -14,7 +14,7 @@ using PostLogFn = void (*)(const char* fmt, ...);
 using RouteCD3DLogFn = PostLogFn;
 using RouteCLogFn = PostLogFn;
 
-// 192 bytes = 12 float4 HLSL registers matching cbuffer CbAoParams in hlsl
+// 224 bytes = 14 float4 HLSL registers matching cbuffer CbAoParams in hlsl
 struct alignas(16) CbAoParams {
     float proj_xy[4];              // (p00, p11, p02, p12)
     float proj_z_fade[4];          // (p22, p23, fadeEnd, invFadeRange)
@@ -28,8 +28,10 @@ struct alignas(16) CbAoParams {
     float view_up_and_water[4];    // (worldUpVs.xyz, waterHint)
     float inv_view_row0[4];        // (worldXBasisVs.xyz, camPosVsToWorldOffsetX)
     float inv_view_row2[4];        // (worldZBasisVs.xyz, camPosVsToWorldOffsetZ)
+    float ink_params0[4];          // (silhouetteStr, weightScale, 0, 0)
+    float ink_params1[4];          // (inkColorR, inkColorG, inkColorB, 0)
 };
-static_assert(sizeof(CbAoParams) == 192, "CbAoParams must match 12 float4 HLSL registers");
+static_assert(sizeof(CbAoParams) == 224, "CbAoParams must match 14 float4 HLSL registers");
 
 struct alignas(16) CbPanelParams {
     float rect[4];   // box_x, box_y, box_w, box_h
@@ -105,6 +107,10 @@ struct AoRenderRequest {
     float map_fog_rgb[3] = {0.0f, 0.0f, 0.0f};
     float map_fog_start = 0.0f;
     float map_fog_end = 0.0f;
+    int ink_preset = 0;            // 0=Off, 1=Fine, 2=Standard, 3=ComicBold, 4=Custom
+    int ink_tint_mode = 3;         // 0=AdaptiveMap, 1=WarmSepia, 2=CoolIndigo, 3=Charcoal
+    int ink_silhouette_pct = 100;  // 0..100
+    int ink_weight_pct = 200;      // 50..200
 };
 using RouteCAoRenderRequest = AoRenderRequest;
 

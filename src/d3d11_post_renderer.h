@@ -177,6 +177,7 @@ struct DepthVariantShaders {
     ID3D11PixelShader* ps_blur_v = nullptr;
     ID3D11PixelShader* ps_composite = nullptr;
     ID3D11PixelShader* ps_comp_dual = nullptr;
+    ID3D11PixelShader* ps_ink_aerial = nullptr;
     ID3D11PixelShader* ps_aerial = nullptr;
     ID3D11PixelShader* ps_ssr = nullptr;
     ID3D11PixelShader* ps_ssr_resolve = nullptr;

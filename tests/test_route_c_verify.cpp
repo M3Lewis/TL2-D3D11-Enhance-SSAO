@@ -24,7 +24,7 @@ constexpr uint8_t kExpectedRenderScene[15] = {
 constexpr uint8_t kExpectedFireQueue[15] = {
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20};
 
-static_assert(sizeof(routeb::CbAoParams) == 192, "CbAoParams must be 192 bytes");
+static_assert(sizeof(routeb::CbAoParams) == 224, "CbAoParams must be 224 bytes");
 static_assert(alignof(routeb::CbAoParams) == 16, "CbAoParams must be 16-byte aligned");
 static_assert(offsetof(routeb::CbAoParams, proj_xy) == 0, "b0[0] mismatch");
 static_assert(offsetof(routeb::CbAoParams, proj_z_fade) == 16, "b0[1] mismatch");
@@ -38,6 +38,8 @@ static_assert(offsetof(routeb::CbAoParams, aerial_fog_params) == 128, "b0[8] mis
 static_assert(offsetof(routeb::CbAoParams, view_up_and_water) == 144, "b0[9] mismatch");
 static_assert(offsetof(routeb::CbAoParams, inv_view_row0) == 160, "b0[10] mismatch");
 static_assert(offsetof(routeb::CbAoParams, inv_view_row2) == 176, "b0[11] mismatch");
+static_assert(offsetof(routeb::CbAoParams, ink_params0) == 192, "b0[12] mismatch");
+static_assert(offsetof(routeb::CbAoParams, ink_params1) == 208, "b0[13] mismatch");
 
 float RawToLinearDistCpu(float z_ndc, float p22, float p23) {
     const float denom = (std::min)(z_ndc + p22, -1e-6f);
@@ -98,6 +100,96 @@ bool TestProjectionMathBoundaries() {
     return true;
 }
 
+float SmoothstepCpu(float e0, float e1, float x) {
+    const float t = (std::clamp)((x - e0) / (std::max)(e1 - e0, 1e-6f), 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+bool TestProjectiveInkMath() {
+    // Verified TL2 perspective camera parameters (near=1.0, far=99.25)
+    const float n = 1.0f;
+    const float f = 99.25f;
+    const float p22 = -f / (f - n);
+    const float p23 = -(f * n) / (f - n);
+    const float inv_p23 = 1.0f / std::fabs(p23);
+
+    auto linear_to_ndc = [&](float d) { return -p22 + p23 / d; };
+    auto eval_sil = [&](float zA, float zB, float zC, float dC) {
+        const float ndc_to_m = dC * dC * inv_p23;
+        const float sil_lo = (std::max)(0.11f, 0.0055f * dC);
+        const float sil_hi = sil_lo * 2.6f;
+        const float r_m = 0.5f * ((zA - zC) + (zB - zC)) * ndc_to_m;
+        return SmoothstepCpu(sil_lo, sil_hi, r_m);
+    };
+
+    // 1. Flat sloped plane (80 deg grazing wall): projective 2nd-diff MUST be ~0
+    {
+        const float dC = 25.0f;
+        const float inv_dC = 1.0f / dC;
+        const float slope_80 = 0.0045f;
+        const float sil = eval_sil(
+            linear_to_ndc(1.0f / (inv_dC - slope_80)),
+            linear_to_ndc(1.0f / (inv_dC + slope_80)),
+            linear_to_ndc(dC),
+            dC);
+        if (sil > 1e-4f) {
+            std::printf("FAILED ink sloped-plane invariance: sil=%.4f\n", sil);
+            return false;
+        }
+    }
+
+    // 2. Modular 4cm terrain tile seam rejected; 85cm silhouette hits foreground ONLY (zero double-line)
+    {
+        const float dC = 25.0f;
+        const float seam_sil = eval_sil(linear_to_ndc(dC), linear_to_ndc(dC + 0.04f), linear_to_ndc(dC), dC);
+        if (seam_sil > 1e-4f) {
+            std::printf("FAILED ink 4cm tile seam rejection: sil=%.4f\n", seam_sil);
+            return false;
+        }
+        const float fg_sil = eval_sil(linear_to_ndc(dC), linear_to_ndc(dC + 0.85f), linear_to_ndc(dC), dC);
+        if (fg_sil < 0.85f) {
+            std::printf("FAILED ink foreground silhouette: sil=%.4f\n", fg_sil);
+            return false;
+        }
+        const float bg_sil = eval_sil(linear_to_ndc(25.0f), linear_to_ndc(25.85f), linear_to_ndc(25.85f), 25.85f);
+        if (bg_sil > 1e-4f) {
+            std::printf("FAILED ink background zero-halo: sil=%.4f\n", bg_sil);
+            return false;
+        }
+    }
+
+    // 3. True Dual-Source alpha-blend ink preserves visible hue even on dark/complementary red hood
+    {
+        auto blend_channel = [](float dst, float ink, float alpha) {
+            return dst * (1.0f - alpha) + ink * alpha;
+        };
+        const float cases[3][7] = {
+            // dstR, dstG, dstB, inkR, inkG, inkB, alpha
+            {0.70f, 0.12f, 0.10f, 0.07f, 0.18f, 0.40f, 0.95f},  // Red hood + Cool Indigo
+            {0.30f, 0.30f, 0.34f, 0.36f, 0.15f, 0.06f, 0.95f},  // Grey steel + Warm Sepia
+            {0.70f, 0.12f, 0.10f, 0.03f, 0.03f, 0.04f, 0.95f},  // Red hood + Charcoal
+        };
+        for (int i = 0; i < 3; ++i) {
+            const float out_r = blend_channel(cases[i][0], cases[i][3], cases[i][6]);
+            const float out_g = blend_channel(cases[i][1], cases[i][4], cases[i][6]);
+            const float out_b = blend_channel(cases[i][2], cases[i][5], cases[i][6]);
+            if (i == 0 && (out_b < 0.35f || out_b <= out_r * 2.5f || out_g < 0.15f)) {
+                std::printf("FAILED true-color indigo ink blend: out=(%.3f, %.3f, %.3f)\n", out_r, out_g, out_b);
+                return false;
+            }
+            if (i == 1 && (out_r < 0.32f || out_r <= out_b * 3.0f || out_g < 0.14f)) {
+                std::printf("FAILED true-color sepia ink blend: out=(%.3f, %.3f, %.3f)\n", out_r, out_g, out_b);
+                return false;
+            }
+            if (i == 2 && (out_r > 0.08f || out_g > 0.05f || out_b > 0.05f)) {
+                std::printf("FAILED charcoal ink blend: out=(%.3f, %.3f, %.3f)\n", out_r, out_g, out_b);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 std::string ReadWholeLog(const char* path) {
     std::ifstream ifs(path, std::ios::binary);
     if (!ifs) {
@@ -111,6 +203,9 @@ std::string ReadWholeLog(const char* path) {
 int main() {
     if (!TestProjectionMathBoundaries()) {
         return 10;
+    }
+    if (!TestProjectiveInkMath()) {
+        return 11;
     }
 
     ::SetDllDirectoryW(LR"(H:\Steam\steamapps\Common\Torchlight II)");
@@ -202,6 +297,6 @@ int main() {
     ::FreeLibrary(gui);
     ::FreeLibrary(ogre);
 
-    std::printf("[PASS] Route C verification succeeded (CbAoParams=192B, projection roundtrip/clamp, 3 OgreMain detours & clean restore, all HLSL shaders compiled, config panel INI/presets OK)!\n");
+    std::printf("[PASS] Route C verification succeeded (CbAoParams=224B, projection & projective ink math OK, 3 OgreMain detours & clean restore, all HLSL shaders compiled, config panel INI/presets OK)!\n");
     return 0;
 }

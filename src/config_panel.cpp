@@ -19,6 +19,7 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "gdi32.lib")
@@ -28,7 +29,7 @@ namespace routeb {
 namespace {
 
 constexpr uint32_t kPanelWidth = 610;
-constexpr uint32_t kPanelHeight = 908;
+constexpr uint32_t kPanelHeight = 744;
 constexpr float kPanelMargin = 16.0f;
 constexpr int kTitleBarHeight = 42;
 constexpr int kPaddingX = 16;
@@ -48,6 +49,8 @@ enum class HitTargetKind {
     CloseButton,
     LangZh,
     LangEn,
+    TabLighting,
+    TabInkPresets,
     ToggleAllOn,
     ToggleAllOff,
     TogglePhase3,
@@ -76,6 +79,14 @@ enum class HitTargetKind {
     TimeDusk,
     TimeMidnight,
     SliderTime,
+    InkOff,
+    InkFine,
+    InkStandard,
+    InkComicBold,
+    InkTintAdaptive,
+    InkTintWarm,
+    InkTintCool,
+    InkTintCharcoal,
     BuiltinFullHd,
     BuiltinDarkDungeon,
     BuiltinVanilla,
@@ -112,6 +123,8 @@ enum class HitTargetKind {
     Slider9,
     Slider10,
     Slider11,
+    Slider12,
+    Slider13,
 };
 
 struct HitZone {
@@ -119,15 +132,17 @@ struct HitZone {
     HitTargetKind kind = HitTargetKind::None;
     const wchar_t* label_zh = L"";
     const wchar_t* label_en = L"";
+    int tab = -1;  // -1=shared chrome, 0=Lighting tab, 1=Stylized Ink & Presets tab
 };
 
-constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC关闭 · 拖动滑块/滚轮调强度 · 右键滑块归位100%";
-constexpr const wchar_t* kDefaultStatusEn = L"F8/ESC Close · Drag/Wheel Adjust · Right-Click Reset 100%";
+constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC关闭 · 拖动滑块/滚轮调参数 · 右键滑块归位默认";
+constexpr const wchar_t* kDefaultStatusEn = L"F8/ESC Close · Drag/Wheel Adjust · Right-Click Reset";
 
 struct PanelRuntimeState {
     std::mutex mutex;
     bool open = false;
     bool dirty = true;
+    int active_tab = 0;  // 0=Lighting & Environment, 1=Stylized Ink & Presets
     bool has_custom_pos = false;
     float pos_x = 80.0f;
     float pos_y = 60.0f;
@@ -194,8 +209,40 @@ int ClampLutPreset(int v) {
     return v;
 }
 
+int ClampInkPreset(int v) {
+    if (v < 0 || v > 4) return 0;
+    return v;
+}
+
+int ClampInkTintMode(int v) {
+    if (v < 0 || v > 3) return 0;
+    return v;
+}
+
 int ClampStrengthPct(int v) {
     return (std::clamp)(v, 0, kSliderMaxPct);
+}
+
+struct InkPresetRecipe {
+    int sil;
+    int weight;
+    int tint;
+};
+
+constexpr std::array<InkPresetRecipe, 3> kInkRecipes = {{
+    { 55, 100, 0},  // 1: 精致细线 (Fine Ink, Adaptive Map)
+    { 80, 150, 1},  // 2: 手绘标准 (Hand-Drawn, Warm Sepia)
+    {100, 200, 3},  // 3: 美漫粗墨 (Comic Bold, Charcoal)
+}};
+
+int DetectMatchingInkPreset(int sil, int weight, int tint) {
+    for (size_t i = 0; i < kInkRecipes.size(); ++i) {
+        const auto& r = kInkRecipes[i];
+        if (r.sil == sil && r.weight == weight && r.tint == tint) {
+            return static_cast<int>(i) + 1;
+        }
+    }
+    return 4;  // Custom
 }
 
 struct EffectSliderSpec {
@@ -205,31 +252,46 @@ struct EffectSliderSpec {
     int VisualConfig::*member;
     void (*set_fn)(int);
     int (*get_fn)();
+    int min_val;
+    int max_val;
+    int default_val;
 };
 
-constexpr size_t kEffectSliderCount = 12;
+constexpr size_t kLightingSliderCount = 12;
+constexpr size_t kEffectSliderCount = 14;
 constexpr std::array<EffectSliderSpec, kEffectSliderCount> kSliderSpecs = {{
-    {L"Phase3Strength", L"材质法线与边缘光", L"Surface Normals & Rim", &VisualConfig::phase3_strength, &SetPhase3StrengthPct, &GetPhase3StrengthPct},
-    {L"AfPointStrength", L"动态点光增强", L"Dynamic Point Lights", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct},
-    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Specular", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct},
-    {L"AoStrength", L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", &VisualConfig::ao_strength, &SetRouteCAoStrengthPct, &GetRouteCAoStrengthPct},
-    {L"P0SscsStrength", L"接触阴影 (SSCS) + 冷色调", L"Contact Shadows (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct},
-    {L"P1SoftStrength", L"屏幕空间软粒子", L"Soft Particles", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct},
-    {L"P2AerialStrength", L"空气透视 + 光学暗角", L"Aerial Fog + Vignette", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct},
-    {L"P2SsrStrength", L"水面反射 (SSR)", L"Water Reflections (SSR)", &VisualConfig::p2_ssr_strength, &SetP2SsrStrengthPct, &GetP2SsrStrengthPct},
-    {L"P2FilterStrength", L"画面风格滤镜", L"Style Filter", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct},
-    {L"P2LutStrength", L"3D LUT 电影调色", L"3D LUT Grading", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct},
-    {L"WeatherRainStrength", L"雨天湿地反射", L"Rain & Wet Ground", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct},
-    {L"N5IblWrapStrength", L"昼夜IBL反光与柔光", L"ToD IBL & Cloth Wrap", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct},
+    {L"Phase3Strength", L"材质法线与边缘光", L"Surface Normals & Rim", &VisualConfig::phase3_strength, &SetPhase3StrengthPct, &GetPhase3StrengthPct, 0, 200, 100},
+    {L"AfPointStrength", L"动态点光增强", L"Dynamic Point Lights", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct, 0, 200, 100},
+    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Specular", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct, 0, 200, 100},
+    {L"AoStrength", L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", &VisualConfig::ao_strength, &SetRouteCAoStrengthPct, &GetRouteCAoStrengthPct, 0, 200, 100},
+    {L"P0SscsStrength", L"接触阴影 (SSCS) + 冷色调", L"Contact Shadows (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct, 0, 200, 100},
+    {L"P1SoftStrength", L"屏幕空间软粒子", L"Soft Particles", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct, 0, 200, 100},
+    {L"P2AerialStrength", L"空气透视 + 光学暗角", L"Aerial Fog + Vignette", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct, 0, 200, 100},
+    {L"P2SsrStrength", L"水面反射 (SSR)", L"Water Reflections (SSR)", &VisualConfig::p2_ssr_strength, &SetP2SsrStrengthPct, &GetP2SsrStrengthPct, 0, 200, 100},
+    {L"P2FilterStrength", L"画面风格滤镜", L"Style Filter", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct, 0, 200, 100},
+    {L"P2LutStrength", L"3D LUT 电影调色", L"3D LUT Grading", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct, 0, 200, 100},
+    {L"WeatherRainStrength", L"雨天湿地反射", L"Rain & Wet Ground", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct, 0, 200, 100},
+    {L"N5IblWrapStrength", L"昼夜IBL反光与柔光", L"ToD IBL & Cloth Wrap", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct, 0, 200, 100},
+    {L"InkSilhouettePct", L"外轮廓墨线强度 (实体剪影)", L"Silhouette Ink (Entity Outline)", &VisualConfig::ink_silhouette_pct, &SetInkSilhouettePct, &GetInkSilhouettePct, 0, 100, 100},
+    {L"InkWeightPct", L"笔触粗细与灵敏度 (细笔 ↔ 粗墨)", L"Stroke Weight & Sensitivity", &VisualConfig::ink_weight_pct, &SetInkWeightPct, &GetInkWeightPct, 50, 200, 200},
 }};
 
 constexpr std::array<int, 9> kSection1SliderIndices = {0, 1, 2, 11, 3, 4, 5, 6, 7};
 
-int PctFromTrackX(int local_x) {
+int ClampSliderValue(const EffectSliderSpec& spec, int v) {
+    return (std::clamp)(v, spec.min_val, spec.max_val);
+}
+
+int PctFromTrackXForSlider(int slider_idx, int local_x) {
+    if (slider_idx < 0 || static_cast<size_t>(slider_idx) >= kEffectSliderCount) {
+        return 100;
+    }
+    const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
     const float span = static_cast<float>(kSliderTrackRight - kSliderTrackLeft);
     const float norm = (std::clamp)(static_cast<float>(local_x - kSliderTrackLeft) / span, 0.0f, 1.0f);
-    const int step5 = static_cast<int>(std::lround(norm * 40.0f)) * 5;
-    return ClampStrengthPct(step5);
+    const float raw_val = static_cast<float>(spec.min_val) + norm * static_cast<float>(spec.max_val - spec.min_val);
+    const int step5 = static_cast<int>(std::lround(raw_val / 5.0f)) * 5;
+    return ClampSliderValue(spec, step5);
 }
 
 int HourFromTrackX(int local_x) {
@@ -243,13 +305,21 @@ void ApplyEffectStrengthByIndex(int slider_idx, int pct) {
     if (slider_idx < 0 || static_cast<size_t>(slider_idx) >= kEffectSliderCount) {
         return;
     }
-    const int clamped = ClampStrengthPct(pct);
     const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
+    const int clamped = ClampSliderValue(spec, pct);
     spec.set_fn(clamped);
+    if (slider_idx >= static_cast<int>(kLightingSliderCount)) {
+        const int sil = GetInkSilhouettePct();
+        const int weight = GetInkWeightPct();
+        const int tint = GetInkTintMode();
+        if ((GetInkPreset() == 0 && sil > 0) || GetInkPreset() > 0) {
+            SetInkPreset(DetectMatchingInkPreset(sil, weight, tint));
+        }
+    }
     wchar_t msg_zh[96] = {};
     wchar_t msg_en[96] = {};
-    swprintf_s(msg_zh, L"%ls 强度已调至: %d%%", spec.label_zh, clamped);
-    swprintf_s(msg_en, L"%ls strength: %d%%", spec.label_en, clamped);
+    swprintf_s(msg_zh, L"%ls 已调至: %d%%", spec.label_zh, clamped);
+    swprintf_s(msg_en, L"%ls: %d%%", spec.label_en, clamped);
     SetStatusBilingualLocked(msg_zh, msg_en);
     g_panel.active_custom_slot = -1;
     g_panel.dirty = true;
@@ -259,7 +329,8 @@ int GetEffectStrengthByIndex(int slider_idx) {
     if (slider_idx < 0 || static_cast<size_t>(slider_idx) >= kEffectSliderCount) {
         return 100;
     }
-    return ClampStrengthPct(kSliderSpecs[static_cast<size_t>(slider_idx)].get_fn());
+    const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
+    return ClampSliderValue(spec, spec.get_fn());
 }
 
 std::wstring GetExecutableDirectory() {
@@ -306,8 +377,10 @@ void SaveVisualConfigToSection(const wchar_t* section, const VisualConfig& cfg, 
     WriteIniInt(section, L"WeatherRainEnabled", cfg.weather_rain_enabled ? 1 : 0, path);
     WriteIniInt(section, L"TimeOfDayHours", cfg.time_of_day_hours, path);
     WriteIniInt(section, L"TimeOfDayLocked", cfg.time_of_day_locked ? 1 : 0, path);
+    WriteIniInt(section, L"InkPreset", ClampInkPreset(cfg.ink_preset), path);
+    WriteIniInt(section, L"InkTintMode", ClampInkTintMode(cfg.ink_tint_mode), path);
     for (const auto& spec : kSliderSpecs) {
-        WriteIniInt(section, spec.ini_key, ClampStrengthPct(cfg.*(spec.member)), path);
+        WriteIniInt(section, spec.ini_key, ClampSliderValue(spec, cfg.*(spec.member)), path);
     }
 }
 
@@ -334,9 +407,12 @@ VisualConfig LoadVisualConfigFromSection(
     out.weather_rain_enabled = ReadIniInt(section, L"WeatherRainEnabled", fallback.weather_rain_enabled ? 1 : 0, path) != 0;
     out.time_of_day_hours = ReadIniInt(section, L"TimeOfDayHours", fallback.time_of_day_hours, path);
     out.time_of_day_locked = ReadIniInt(section, L"TimeOfDayLocked", fallback.time_of_day_locked ? 1 : 0, path) != 0;
+    out.ink_preset = ClampInkPreset(ReadIniInt(section, L"InkPreset", fallback.ink_preset, path));
+    out.ink_tint_mode = ClampInkTintMode(ReadIniInt(section, L"InkTintMode", fallback.ink_tint_mode, path));
     for (const auto& spec : kSliderSpecs) {
-        out.*(spec.member) = ClampStrengthPct(
-            ReadIniInt(section, spec.ini_key, ClampStrengthPct(fallback.*(spec.member)), path));
+        out.*(spec.member) = ClampSliderValue(
+            spec,
+            ReadIniInt(section, spec.ini_key, ClampSliderValue(spec, fallback.*(spec.member)), path));
     }
     return out;
 }
@@ -376,6 +452,12 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
     if (cfg.smaa_mode == 1) smaa_str = L"·SMAA-C";
     else if (cfg.smaa_mode == 2) smaa_str = L"·SMAA-D";
 
+    const wchar_t* ink_str = L"";
+    if (cfg.ink_preset == 1) ink_str = english ? L"·Fine" : L"·细";
+    else if (cfg.ink_preset == 2) ink_str = english ? L"·Ink" : L"·绘";
+    else if (cfg.ink_preset == 3) ink_str = english ? L"·Comic" : L"·漫";
+    else if (cfg.ink_preset == 4) ink_str = english ? L"·Ink*" : L"·描*";
+
     int on_count = 0;
     if (cfg.phase3_enhance) ++on_count;
     if (cfg.af_point_enhance) ++on_count;
@@ -384,93 +466,82 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
     if (cfg.p0_sscs_enabled) ++on_count;
     if (cfg.p1_soft_particles) ++on_count;
     if (cfg.p2_aerial_vignette) ++on_count;
-    if (cfg.p2_aerial_vignette) ++on_count;
     if (cfg.p2_ssr_enabled) ++on_count;
     if (cfg.n5_ibl_wrap_enabled) ++on_count;
 
     wchar_t buf[64] = {};
-    swprintf_s(buf, L"%d/9·%ls%ls%ls", on_count, filter_str, lut_str, smaa_str);
+    swprintf_s(buf, L"%d/9·%ls%ls%ls%ls", on_count, filter_str, lut_str, smaa_str, ink_str);
     return buf;
 }
 
-constexpr size_t kHitZoneCount = 68;
+std::vector<HitZone> BuildHitZones() {
+    std::vector<HitZone> zones;
+    zones.reserve(96);
 
-std::array<HitZone, kHitZoneCount> BuildHitZones() {
-    std::array<HitZone, kHitZoneCount> zones{};
-    size_t idx = 0;
+    // Shared Chrome (tab = -1): Close [X], [中], [EN], TitleDrag, Top 2 Tabs
+    zones.push_back({RECT{static_cast<LONG>(kPanelWidth - 38), 7,
+                          static_cast<LONG>(kPanelWidth - 10), 35},
+                     HitTargetKind::CloseButton, L"×", L"×", -1});
+    zones.push_back({RECT{484, 9, 522, 33}, HitTargetKind::LangZh, L"中", L"中", -1});
+    zones.push_back({RECT{526, 9, 564, 33}, HitTargetKind::LangEn, L"EN", L"EN", -1});
+    zones.push_back({RECT{0, 0, static_cast<LONG>(kPanelWidth), kTitleBarHeight},
+                     HitTargetKind::TitleDrag, L"", L"", -1});
 
-    // Close [X] & explicit [中] / [EN] language buttons (must be tested before TitleDrag!)
-    zones[idx++] = {RECT{static_cast<LONG>(kPanelWidth - 38), 7,
-                         static_cast<LONG>(kPanelWidth - 10), 35},
-                    HitTargetKind::CloseButton, L"×", L"×"};
-    zones[idx++] = {RECT{484, 9, 522, 33},
-                    HitTargetKind::LangZh, L"中", L"中"};
-    zones[idx++] = {RECT{526, 9, 564, 33},
-                    HitTargetKind::LangEn, L"EN", L"EN"};
-    // Title bar drag region
-    zones[idx++] = {RECT{0, 0, static_cast<LONG>(kPanelWidth), kTitleBarHeight},
-                    HitTargetKind::TitleDrag, L"", L""};
+    // Top 2-Tab Navigation Bar (y = 46..76)
+    zones.push_back({RECT{kPaddingX, 46, 300, 76},
+                     HitTargetKind::TabLighting,
+                     L"1. 光影 · 滤镜 · 天气", L"1. Lighting · Filter · Weather", -1});
+    zones.push_back({RECT{310, 46, 594, 76},
+                     HitTargetKind::TabInkPresets,
+                     L"2. 手绘描边 · 预设槽位", L"2. Stylized Ink · Presets", -1});
 
-    // Select All / Clear All / Reset 100% buttons on Section 1 header bar
-    zones[idx++] = {RECT{428, 46, 508, 65}, HitTargetKind::ToggleAllOn, L"全部开启", L"Enable All"};
-    zones[idx++] = {RECT{514, 46, 594, 65}, HitTargetKind::ToggleAllOff, L"全部关闭", L"Disable All"};
+    // ==================== TAB 0: Lighting, Filter, LUT, SMAA, Weather ====================
+    zones.push_back({RECT{332, 84, 420, 103}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%", 0});
+    zones.push_back({RECT{428, 84, 508, 103}, HitTargetKind::ToggleAllOn, L"全部开启", L"Enable All", 0});
+    zones.push_back({RECT{514, 84, 594, 103}, HitTargetKind::ToggleAllOff, L"全部关闭", L"Disable All", 0});
 
-    // 9 Feature checkboxes (left half of each row) — clean feature names only
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
     } kToggles[9] = {
-        {HitTargetKind::TogglePhase3,
-         L"材质法线细节与边缘光增强",
-         L"Surface Normals & Rim Lighting"},
-        {HitTargetKind::ToggleAfPoint,
-         L"16x 各向异性过滤 + 动态点光增强",
-         L"16x Anisotropic Filter + Point Lights"},
-        {HitTargetKind::ToggleP0RimLit,
-         L"微法线细节 / 金属高光 / 纹理自发光",
-         L"Micro-Normals / Specular / Emissive"},
-        {HitTargetKind::TogglePhase3IblWrap,
-         L"昼夜解析 IBL 金属反光 + 人物柔光 [N5]",
-         L"ToD Analytical IBL Sheen & Wrap [N5]"},
-        {HitTargetKind::ToggleAo,
-         L"屏幕空间环境光遮蔽 (SSAO)",
-         L"Screen-Space Ambient Occlusion (SSAO)"},
-        {HitTargetKind::ToggleP0Sscs,
-         L"全分辨率接触阴影 (SSCS) + 冷色调曲线",
-         L"Contact Shadows (SSCS) + Cool Tone"},
-        {HitTargetKind::ToggleP1SoftParticles,
-         L"屏幕空间软粒子 (消除火焰/光晕硬切线)",
-         L"Soft Particles (Smooth Glow Edges)"},
-        {HitTargetKind::ToggleP2AerialVignette,
-         L"深度空气透视 + 光学暗角 (纵深聚焦)",
-         L"Aerial Perspective + Optical Vignette"},
-        {HitTargetKind::ToggleP2Ssr,
-         L"局部水面/湿地屏幕空间反射 (SSR)",
-         L"Water / Puddle Reflections (SSR)"},
+        {HitTargetKind::TogglePhase3, L"材质法线细节与边缘光增强", L"Surface Normals & Rim Lighting"},
+        {HitTargetKind::ToggleAfPoint, L"16x 各向异性过滤 + 动态点光增强", L"16x Anisotropic Filter + Point Lights"},
+        {HitTargetKind::ToggleP0RimLit, L"微法线细节 / 金属高光 / 纹理自发光", L"Micro-Normals / Specular / Emissive"},
+        {HitTargetKind::TogglePhase3IblWrap, L"昼夜解析 IBL 金属反光 + 人物柔光 [N5]", L"ToD Analytical IBL Sheen & Wrap [N5]"},
+        {HitTargetKind::ToggleAo, L"屏幕空间环境光遮蔽 (SSAO)", L"Screen-Space Ambient Occlusion (SSAO)"},
+        {HitTargetKind::ToggleP0Sscs, L"全分辨率接触阴影 (SSCS) + 冷色调曲线", L"Contact Shadows (SSCS) + Cool Tone"},
+        {HitTargetKind::ToggleP1SoftParticles, L"屏幕空间软粒子 (消除火焰/光晕硬切线)", L"Soft Particles (Smooth Glow Edges)"},
+        {HitTargetKind::ToggleP2AerialVignette, L"深度空气透视 + 光学暗角 (纵深聚焦)", L"Aerial Perspective + Optical Vignette"},
+        {HitTargetKind::ToggleP2Ssr, L"局部水面/湿地屏幕空间反射 (SSR)", L"Water / Puddle Reflections (SSR)"},
     };
-    int y = 72;
-    for (const auto& t : kToggles) {
-        zones[idx++] = {RECT{kPaddingX, y, kSliderZoneLeft - 4, y + 27},
-                        t.kind, t.label_zh, t.label_en};
+    int y = 110;
+    for (int i = 0; i < 9; ++i) {
+        zones.push_back({RECT{kPaddingX, y, kSliderZoneLeft - 4, y + 27},
+                         kToggles[i].kind, kToggles[i].label_zh, kToggles[i].label_en, 0});
+        const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
+        const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx);
+        zones.push_back({RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 27}, s_kind, L"", L"", 0});
         y += 30;
     }
 
-    // Visual Style Filter pills
-    y = 370;
+    // Section 2: Style Filter (3 pills + Slider8)
     const int pill_w = 186;
     const int pill_gap = 10;
-    zones[idx++] = {RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
-                    HitTargetKind::FilterOff, L"关闭滤镜", L"Filter Off"};
-    zones[idx++] = {RECT{kPaddingX + (pill_w + pill_gap), y,
-                         kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant"};
-    zones[idx++] = {RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                         kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film"};
+    zones.push_back({RECT{kSliderZoneLeft, 384, kSliderZoneRight, 406}, HitTargetKind::Slider8, L"", L"", 0});
+    y = 412;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
+                     HitTargetKind::FilterOff, L"关闭滤镜", L"Filter Off", 0});
+    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
+                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant", 0});
+    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
+                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film", 0});
 
-    // 3D LUT Color Grading pills (4 pills)
-    y = 428;
+    // Section 3: 3D LUT Color Grading (4 pills + Slider9)
+    zones.push_back({RECT{kSliderZoneLeft, 446, kSliderZoneRight, 468}, HitTargetKind::Slider9, L"", L"", 0});
+    y = 474;
     const int lut_w = 138;
     const int lut_gap = 8;
     const struct {
@@ -485,37 +556,32 @@ std::array<HitZone, kHitZoneCount> BuildHitZones() {
     };
     for (int i = 0; i < 4; ++i) {
         const int lx = kPaddingX + i * (lut_w + lut_gap);
-        zones[idx++] = {RECT{lx, y, lx + lut_w, y + 28},
-                        kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en};
+        zones.push_back({RECT{lx, y, lx + lut_w, y + 28}, kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en, 0});
     }
 
-    // Section 4: SMAA 1x Anti-Aliasing pills (3 pills)
-    y = 486;
-    zones[idx++] = {RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
-                    HitTargetKind::SmaaOff, L"关闭抗锯齿", L"SMAA Off"};
-    zones[idx++] = {RECT{kPaddingX + (pill_w + pill_gap), y,
-                         kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::SmaaColor, L"Color (色彩)", L"Color (Fast)"};
-    zones[idx++] = {RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                         kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::SmaaDepthColor, L"Depth+Color (双检)", L"Depth+Color (Ultra)"};
+    // Section 4: SMAA 1x Anti-Aliasing (3 pills)
+    y = 536;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
+                     HitTargetKind::SmaaOff, L"关闭抗锯齿", L"SMAA Off", 0});
+    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
+                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::SmaaColor, L"Color (色彩)", L"Color (Fast)", 0});
+    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
+                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::SmaaDepthColor, L"Depth+Color (双检)", L"Depth+Color (Ultra)", 0});
 
     // Section 5: Weather & Time of Day
-    // Row 1: Rain toggle + Slider 10
-    zones[idx++] = {RECT{kPaddingX, 544, kSliderZoneLeft - 4, 544 + 27},
-                    HitTargetKind::ToggleWeatherRain,
-                    L"雨天湿地倒影 (地面动态水坑与波纹)",
-                    L"Rain & Wet Ground (Puddles & Ripples)"};
-    zones[idx++] = {RECT{kSliderZoneLeft, 544, kSliderZoneRight, 544 + 27},
-                    HitTargetKind::Slider10, L"", L""};
+    zones.push_back({RECT{kPaddingX, 598, kSliderZoneLeft - 4, 598 + 27},
+                     HitTargetKind::ToggleWeatherRain,
+                     L"雨天湿地倒影 (地面动态水坑与波纹)",
+                     L"Rain & Wet Ground (Puddles & Ripples)", 0});
+    zones.push_back({RECT{kSliderZoneLeft, 598, kSliderZoneRight, 598 + 27},
+                     HitTargetKind::Slider10, L"", L"", 0});
+    zones.push_back({RECT{kSliderZoneLeft, 628, kSliderZoneRight, 628 + 27},
+                     HitTargetKind::SliderTime, L"", L"", 0});
 
-    // Row 2: Time of Day Slider
-    zones[idx++] = {RECT{kSliderZoneLeft, 576, kSliderZoneRight, 576 + 27},
-                    HitTargetKind::SliderTime, L"", L""};
-
-    // Row 3: 5 Time Pills (Auto, 06h, 12h, 18h, 24h)
-    const int time_pill_w = 110;
-    const int time_pill_gap = 7;
+    const int five_pill_w = 110;
+    const int five_pill_gap = 7;
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
@@ -528,24 +594,68 @@ std::array<HitZone, kHitZoneCount> BuildHitZones() {
         {HitTargetKind::TimeMidnight, L"午夜 24:00", L"Midnight 24:00"},
     };
     for (int i = 0; i < 5; ++i) {
-        const int px = kPaddingX + i * (time_pill_w + time_pill_gap);
-        zones[idx++] = {RECT{px, 608, px + time_pill_w, 608 + 26},
-                        kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en};
+        const int px = kPaddingX + i * (five_pill_w + five_pill_gap);
+        zones.push_back({RECT{px, 660, px + five_pill_w, 660 + 26},
+                         kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, 0});
     }
 
-    // Section 6: Built-in presets
-    y = 666;
-    zones[idx++] = {RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
-                    HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+"};
-    zones[idx++] = {RECT{kPaddingX + (pill_w + pill_gap), y,
-                         kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon"};
-    zones[idx++] = {RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                         kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
-                    HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla"};
+    // ==================== TAB 1: Stylized Ink Contour & Presets ====================
+    // Row 1: 4 Mode Pills (y = 112..140, aligned with the 4 Tint Pills below)
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* label_zh;
+        const wchar_t* label_en;
+    } kInkModes[4] = {
+        {HitTargetKind::InkOff, L"关闭描边", L"Ink Off"},
+        {HitTargetKind::InkFine, L"精致细线", L"Fine Ink"},
+        {HitTargetKind::InkStandard, L"手绘标准", L"Hand-Drawn"},
+        {HitTargetKind::InkComicBold, L"美漫粗墨", L"Comic Bold"},
+    };
+    for (int i = 0; i < 4; ++i) {
+        const int lx = kPaddingX + i * (lut_w + lut_gap);
+        zones.push_back({RECT{lx, 112, lx + lut_w, 140},
+                         kInkModes[i].kind, kInkModes[i].label_zh, kInkModes[i].label_en, 1});
+    }
 
-    // Section 7: 10 Custom preset slots (2 columns x 5 rows, Load + Save)
-    const int base_y = 724;
+    // Row 2: 4 Ink Tint Pills (y = 148..174)
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* label_zh;
+        const wchar_t* label_en;
+    } kInkTints[4] = {
+        {HitTargetKind::InkTintAdaptive, L"自适应地图色", L"Adaptive Map"},
+        {HitTargetKind::InkTintWarm, L"暖褐手绘墨", L"Warm Sepia"},
+        {HitTargetKind::InkTintCool, L"冷靛墨水", L"Cool Indigo"},
+        {HitTargetKind::InkTintCharcoal, L"暗黑炭墨", L"Charcoal"},
+    };
+    for (int i = 0; i < 4; ++i) {
+        const int lx = kPaddingX + i * (lut_w + lut_gap);
+        zones.push_back({RECT{lx, 148, lx + lut_w, 174},
+                         kInkTints[i].kind, kInkTints[i].label_zh, kInkTints[i].label_en, 1});
+    }
+
+    // Rows 3..4: 2 Independent Ink Sliders (Slider12..Slider13)
+    for (int i = 0; i < 2; ++i) {
+        const int ry = 184 + i * 30;
+        const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i);
+        const auto& spec = kSliderSpecs[kLightingSliderCount + static_cast<size_t>(i)];
+        zones.push_back({RECT{kPaddingX, ry, kSliderZoneRight, ry + 27},
+                         s_kind, spec.label_zh, spec.label_en, 1});
+    }
+
+    // Section B: Built-in Presets (y = 288..316)
+    y = 288;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
+                     HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+", 1});
+    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
+                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon", 1});
+    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
+                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
+                     HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla", 1});
+
+    // Section C: 10 Custom Presets (2 columns x 5 rows, y = 362..518)
+    const int base_y = 362;
     const int col_w = 284;
     const int col_gap = 10;
     const int save_w = 46;
@@ -555,33 +665,18 @@ std::array<HitZone, kHitZoneCount> BuildHitZones() {
         const int col = i % 2;
         const int row = i / 2;
         const int cx = kPaddingX + col * (col_w + col_gap);
-        const int ry = base_y + row * 30;
+        const int ry = base_y + row * 32;
         const auto load_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i);
         const auto save_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i);
-        zones[idx++] = {RECT{cx, ry, cx + load_w, ry + 27}, load_kind, L"", L""};
-        zones[idx++] = {RECT{cx + load_w + save_gap, ry, cx + col_w, ry + 27}, save_kind, L"保存", L"Save"};
+        zones.push_back({RECT{cx, ry, cx + load_w, ry + 28}, load_kind, L"", L"", 1});
+        zones.push_back({RECT{cx + load_w + save_gap, ry, cx + col_w, ry + 28}, save_kind, L"保存", L"Save", 1});
     }
-
-    // Reset all effect strengths back to 100%
-    zones[idx++] = {RECT{332, 46, 420, 65}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%"};
-
-    // Sliders on the right half of the 9 toggle rows
-    y = 72;
-    for (int i = 0; i < 9; ++i) {
-        const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
-        const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx);
-        zones[idx++] = {RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 27}, s_kind, L"", L""};
-        y += 30;
-    }
-    // Sliders 8..9 on Section 2 & Section 3 headers
-    zones[idx++] = {RECT{kSliderZoneLeft, 344, kSliderZoneRight, 366}, HitTargetKind::Slider8, L"", L""};
-    zones[idx++] = {RECT{kSliderZoneLeft, 402, kSliderZoneRight, 424}, HitTargetKind::Slider9, L"", L""};
 
     return zones;
 }
 
-const std::array<HitZone, kHitZoneCount>& GetHitZones() {
-    static const std::array<HitZone, kHitZoneCount> kZones = BuildHitZones();
+const std::vector<HitZone>& GetHitZones() {
+    static const std::vector<HitZone> kZones = BuildHitZones();
     return kZones;
 }
 
@@ -603,6 +698,9 @@ int HitTestPanelLocal(int local_x, int local_y) {
     }
     const auto& zones = GetHitZones();
     for (size_t i = 0; i < zones.size(); ++i) {
+        if (zones[i].tab != -1 && zones[i].tab != g_panel.active_tab) {
+            continue;
+        }
         const RECT& r = zones[i].rect;
         if (local_x >= r.left && local_x < r.right && local_y >= r.top && local_y < r.bottom) {
             return static_cast<int>(i);
@@ -759,10 +857,14 @@ void DrawIntensitySlider(
     int pct,
     bool effect_active,
     bool hovered,
-    bool dragging) {
-    const int clamped = ClampStrengthPct(pct);
+    bool dragging,
+    int min_val = 0,
+    int max_val = kSliderMaxPct,
+    int baseline_val = 100) {
+    const int clamped = (std::clamp)(pct, min_val, max_val);
     const int cy = (zone_rect.top + zone_rect.bottom) / 2;
-    const float t = static_cast<float>(clamped) / static_cast<float>(kSliderMaxPct);
+    const float span_val = static_cast<float>((std::max)(max_val - min_val, 1));
+    const float t = static_cast<float>(clamped - min_val) / span_val;
     const int knob_x = kSliderTrackLeft +
                        static_cast<int>(std::lround(t * static_cast<float>(kSliderTrackRight - kSliderTrackLeft)));
 
@@ -771,19 +873,23 @@ void DrawIntensitySlider(
     DrawBorderRect(dc, track_r, RGB(16, 20, 30),
                    (hovered || dragging) ? RGB(92, 146, 212) : RGB(46, 56, 76), 4);
 
-    // 100% baseline notch at midpoint
-    const int mid_x = (kSliderTrackLeft + kSliderTrackRight) / 2;
-    HPEN notch_pen = ::CreatePen(PS_SOLID, 1, RGB(84, 98, 124));
-    HGDIOBJ old_pen = ::SelectObject(dc, notch_pen);
-    ::MoveToEx(dc, mid_x, cy - 6, nullptr);
-    ::LineTo(dc, mid_x, cy + 7);
-    ::SelectObject(dc, old_pen);
-    ::DeleteObject(notch_pen);
+    // Baseline notch (e.g. 100% for 0..200 or 50..200 sliders)
+    if (baseline_val > min_val && baseline_val < max_val) {
+        const float bt = static_cast<float>(baseline_val - min_val) / span_val;
+        const int base_x = kSliderTrackLeft +
+                           static_cast<int>(std::lround(bt * static_cast<float>(kSliderTrackRight - kSliderTrackLeft)));
+        HPEN notch_pen = ::CreatePen(PS_SOLID, 1, RGB(84, 98, 124));
+        HGDIOBJ old_pen = ::SelectObject(dc, notch_pen);
+        ::MoveToEx(dc, base_x, cy - 6, nullptr);
+        ::LineTo(dc, base_x, cy + 7);
+        ::SelectObject(dc, old_pen);
+        ::DeleteObject(notch_pen);
+    }
 
     // Filled active bar
     if (knob_x > kSliderTrackLeft + 1) {
         const COLORREF fill_col = !effect_active ? RGB(66, 76, 94)
-                                                 : (clamped > 100 ? RGB(236, 168, 72) : RGB(64, 186, 148));
+                                                 : (clamped > baseline_val ? RGB(236, 168, 72) : RGB(64, 186, 148));
         const RECT fill_r{kSliderTrackLeft + 1, cy - 2, knob_x, cy + 2};
         FillSolidRect(dc, fill_r, fill_col);
     }
@@ -801,8 +907,8 @@ void DrawIntensitySlider(
     swprintf_s(pct_buf, L"%d%%", clamped);
     const COLORREF txt_col = !effect_active
                                  ? RGB(112, 120, 138)
-                                 : (clamped == 100 ? RGB(172, 224, 200)
-                                                   : (clamped > 100 ? RGB(248, 198, 110) : RGB(152, 204, 248)));
+                                 : (clamped == baseline_val ? RGB(172, 224, 200)
+                                                            : (clamped > baseline_val ? RGB(248, 198, 110) : RGB(152, 204, 248)));
     const RECT read_r{kSliderReadoutLeft, zone_rect.top, kSliderReadoutRight, zone_rect.bottom};
     DrawTextBox(dc, g_panel.font_small, txt_col, read_r, pct_buf, DT_RIGHT | DT_VCENTER);
 }
@@ -921,350 +1027,483 @@ void PaintPanelToDibLocked() {
                     DT_CENTER | DT_VCENTER);
     }
 
-    // Section 1: 9 Feature toggles + batch [Reset] / [Enable All] / [Disable All]
-    DrawSectionHeader(dc, 48, PickLang(L"实时渲染与画质开关", L"Real-Time Render Toggles"));
-    const bool toggle_states[9] = {
-        cfg.phase3_enhance,
-        cfg.af_point_enhance,
-        cfg.p0_rimlit_enhance,
-        cfg.n5_ibl_wrap_enabled,
-        cfg.ao_enabled,
-        cfg.p0_sscs_enabled,
-        cfg.p1_soft_particles,
-        cfg.p2_aerial_vignette,
-        cfg.p2_ssr_enabled,
-    };
-    const bool all_on = std::all_of(std::begin(toggle_states), std::end(toggle_states), [](bool v) { return v; });
-    const bool all_off = std::all_of(std::begin(toggle_states), std::end(toggle_states), [](bool v) { return !v; });
-    bool all_default_str = true;
-    for (const auto& spec : kSliderSpecs) {
-        if (ClampStrengthPct(cfg.*(spec.member)) != 100) {
-            all_default_str = false;
-            break;
-        }
-    }
+    // Top 2-Tab Navigation Bar (Layout A: compact narrow window with tabbed studio)
     {
-        const size_t rst_idx = ZoneIndexByKind(HitTargetKind::ResetStrengths);
-        const bool h_rst = (g_panel.hover_index == static_cast<int>(rst_idx));
-        DrawBorderRect(dc, zones[rst_idx].rect,
-                       all_default_str ? RGB(26, 36, 48) : (h_rst ? RGB(58, 86, 128) : RGB(36, 56, 86)),
-                       all_default_str ? RGB(58, 74, 98) : (h_rst ? RGB(126, 192, 255) : RGB(94, 152, 220)), 5);
-        DrawTextBox(dc, g_panel.font_small,
-                    all_default_str ? RGB(156, 176, 204) : RGB(224, 240, 255),
-                    zones[rst_idx].rect, ZoneLabel(zones[rst_idx]), DT_CENTER | DT_VCENTER);
-
-        const size_t on_idx = ZoneIndexByKind(HitTargetKind::ToggleAllOn);
-        const bool h_on = (g_panel.hover_index == static_cast<int>(on_idx));
-        DrawBorderRect(dc, zones[on_idx].rect,
-                       all_on ? RGB(36, 120, 88) : (h_on ? RGB(42, 68, 58) : RGB(26, 36, 48)),
-                       all_on ? RGB(104, 228, 174) : (h_on ? RGB(92, 186, 142) : RGB(56, 78, 96)), 5);
-        DrawTextBox(dc, g_panel.font_small,
-                    all_on ? RGB(240, 255, 248) : RGB(178, 224, 198),
-                    zones[on_idx].rect, ZoneLabel(zones[on_idx]), DT_CENTER | DT_VCENTER);
-
-        const size_t off_idx = ZoneIndexByKind(HitTargetKind::ToggleAllOff);
-        const bool h_off = (g_panel.hover_index == static_cast<int>(off_idx));
-        DrawBorderRect(dc, zones[off_idx].rect,
-                       all_off ? RGB(126, 52, 58) : (h_off ? RGB(68, 42, 52) : RGB(26, 36, 48)),
-                       all_off ? RGB(232, 118, 128) : (h_off ? RGB(188, 98, 108) : RGB(68, 62, 82)), 5);
-        DrawTextBox(dc, g_panel.font_small,
-                    all_off ? RGB(255, 240, 242) : RGB(224, 182, 188),
-                    zones[off_idx].rect, ZoneLabel(zones[off_idx]), DT_CENTER | DT_VCENTER);
-    }
-    for (int i = 0; i < 9; ++i) {
-        const size_t z_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::TogglePhase3) + i));
-        const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
-        const size_t s_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx));
-        const RECT& tog_r = zones[z_idx].rect;
-        const RECT& sld_r = zones[s_idx].rect;
-        const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
-        const bool tog_hover = (g_panel.hover_index == static_cast<int>(z_idx));
-        const bool sld_hover = (g_panel.hover_index == static_cast<int>(s_idx));
-        const bool sld_drag = (g_panel.active_slider_index == slider_idx);
-        const bool on = toggle_states[i];
-
-        const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
-        const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
-                                                                         : (on ? RGB(48, 86, 118) : RGB(42, 49, 64));
-        DrawBorderRect(dc, row_r, row_fill, row_border, 6);
-
-        // Checkbox square
-        const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
-        DrawBorderRect(dc, box,
-                       on ? RGB(42, 168, 116) : RGB(20, 24, 34),
-                       on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
-        if (on) {
-            DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓",
-                        DT_CENTER | DT_VCENTER);
-        }
-
-        // Label + status tag
-        RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
-        DrawTextBox(dc, g_panel.font_body,
-                    on ? RGB(232, 240, 250) : RGB(148, 158, 176),
-                    text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
-
-        RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
-        DrawTextBox(dc, g_panel.font_small,
-                    on ? RGB(102, 232, 170) : RGB(128, 134, 150),
-                    tag_r, on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
-                    DT_RIGHT | DT_VCENTER);
-
-        // Interactive strength slider
-        DrawIntensitySlider(dc, sld_r, cfg.*(kSliderSpecs[static_cast<size_t>(slider_idx)].member),
-                            on, sld_hover, sld_drag);
-    }
-
-    // Section 2: Style Filter pills + strength slider on header bar
-    DrawSectionHeader(dc, 348, PickLang(L"画面风格滤镜", L"Visual Style Filter"));
-    DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                RECT{344, 344, 406, 366}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
-    {
-        const size_t s8_idx = ZoneIndexByKind(HitTargetKind::Slider8);
-        DrawIntensitySlider(dc, zones[s8_idx].rect, cfg.p2_filter_strength,
-                            cfg.p2_filter_preset > 0,
-                            g_panel.hover_index == static_cast<int>(s8_idx),
-                            g_panel.active_slider_index == 8);
-    }
-    for (int i = 0; i < 3; ++i) {
-        const size_t z_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::FilterOff) + i));
-        const RECT& r = zones[z_idx].rect;
-        const bool active = (cfg.p2_filter_preset == i);
-        const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-        const COLORREF fill = active ? RGB(42, 112, 186)
-                                     : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-        const COLORREF border = active ? RGB(114, 194, 255)
-                                       : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
-        DrawBorderRect(dc, r, fill, border, 6);
-        DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
-                    active ? RGB(248, 252, 255) : RGB(196, 206, 224),
-                    r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-    }
-
-    // Section 3: 3D LUT Color Grading pills + hint + strength slider on header bar
-    DrawSectionHeader(dc, 406, PickLang(L"3D LUT 电影调色", L"3D LUT Color Grading"));
-    DrawTextBox(dc, g_panel.font_small, RGB(218, 182, 116),
-                RECT{174, 402, 344, 424},
-                PickLang(L"外部: TL2_CustomLUT.cube", L"File: TL2_CustomLUT.cube"),
-                DT_LEFT | DT_VCENTER);
-    DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                RECT{344, 402, 406, 424}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
-    {
-        const size_t s9_idx = ZoneIndexByKind(HitTargetKind::Slider9);
-        DrawIntensitySlider(dc, zones[s9_idx].rect, cfg.p2_lut_strength,
-                            cfg.p2_lut_preset > 0,
-                            g_panel.hover_index == static_cast<int>(s9_idx),
-                            g_panel.active_slider_index == 9);
-    }
-    for (int i = 0; i < 4; ++i) {
-        const size_t z_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::LutOff) + i));
-        const RECT& r = zones[z_idx].rect;
-        const bool active = (cfg.p2_lut_preset == i);
-        const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-        const COLORREF fill = active ? RGB(144, 92, 38)
-                                     : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-        const COLORREF border = active ? RGB(246, 184, 98)
-                                       : (hovered ? RGB(172, 140, 92) : RGB(52, 62, 82));
-        DrawBorderRect(dc, r, fill, border, 6);
-        DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
-                    active ? RGB(255, 248, 236) : RGB(196, 206, 224),
-                    r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-    }
-
-    // Section 4: SMAA 1x Anti-Aliasing (3 pills)
-    DrawSectionHeader(dc, 464, PickLang(L"SMAA 1x 亚像素形态学抗锯齿", L"SMAA 1x Anti-Aliasing"));
-    DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                RECT{344, 460, 594, 482},
-                PickLang(L"0.2ms 极速 · 3D轮廓平滑 · 纯净UI", L"0.2ms · Clean UI · Crisp Silhouettes"),
-                DT_RIGHT | DT_VCENTER);
-    for (int i = 0; i < 3; ++i) {
-        const size_t z_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::SmaaOff) + i));
-        const RECT& r = zones[z_idx].rect;
-        const bool active = (cfg.smaa_mode == i);
-        const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-        const COLORREF fill = active ? RGB(38, 112, 142)
-                                     : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-        const COLORREF border = active ? RGB(98, 214, 240)
-                                       : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
-        DrawBorderRect(dc, r, fill, border, 6);
-        DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
-                    active ? RGB(244, 252, 255) : RGB(196, 206, 224),
-                    r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-    }
-
-    // Section 5: Weather & Time of Day
-    DrawSectionHeader(dc, 522, PickLang(L"天气与游戏环境时间", L"Weather & In-Game Time of Day"));
-
-    // Row 1: Rain toggle + Slider 10
-    {
-        const size_t z_idx = ZoneIndexByKind(HitTargetKind::ToggleWeatherRain);
-        const size_t s_idx = ZoneIndexByKind(HitTargetKind::Slider10);
-        const RECT& tog_r = zones[z_idx].rect;
-        const RECT& sld_r = zones[s_idx].rect;
-        const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
-        const bool tog_hover = (g_panel.hover_index == static_cast<int>(z_idx));
-        const bool sld_hover = (g_panel.hover_index == static_cast<int>(s_idx));
-        const bool sld_drag = (g_panel.active_slider_index == 10);
-        const bool rain_on = cfg.weather_rain_enabled;
-
-        const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
-        const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
-                                                                         : (rain_on ? RGB(48, 86, 118) : RGB(42, 49, 64));
-        DrawBorderRect(dc, row_r, row_fill, row_border, 6);
-
-        // Checkbox square
-        const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
-        DrawBorderRect(dc, box,
-                       rain_on ? RGB(42, 168, 116) : RGB(20, 24, 34),
-                       rain_on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
-        if (rain_on) {
-            DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
-        }
-
-        // Label + status tag
-        RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
-        DrawTextBox(dc, g_panel.font_body,
-                    rain_on ? RGB(232, 240, 250) : RGB(148, 158, 176),
-                    text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
-
-        RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
-        DrawTextBox(dc, g_panel.font_small,
-                    rain_on ? RGB(102, 232, 170) : RGB(128, 134, 150),
-                    tag_r, rain_on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
-                    DT_RIGHT | DT_VCENTER);
-
-        // Interactive rain strength slider
-        DrawIntensitySlider(dc, sld_r, cfg.weather_rain_strength, rain_on, sld_hover, sld_drag);
-    }
-
-    // Row 2: Time of Day Label + Time Slider
-    {
-        const size_t time_s_idx = ZoneIndexByKind(HitTargetKind::SliderTime);
-        const RECT label_r{kPaddingX, 576, kSliderZoneLeft - 4, 576 + 27};
-        const bool sld_hover = (g_panel.hover_index == static_cast<int>(time_s_idx));
-        const bool sld_drag = (g_panel.active_slider_index == kSliderTimeIndex);
-        const bool locked = cfg.time_of_day_locked && (cfg.time_of_day_hours >= 0);
-
-        const COLORREF row_fill = (sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
-        const COLORREF row_border = (sld_hover || sld_drag) ? RGB(92, 152, 226)
-                                                            : (locked ? RGB(144, 108, 48) : RGB(42, 49, 64));
-        const RECT row_r{kPaddingX, 576, kSliderZoneRight, 576 + 27};
-        DrawBorderRect(dc, row_r, row_fill, row_border, 6);
-
-        RECT text_r{label_r.left + 12, label_r.top, label_r.right - 10, label_r.bottom};
-        DrawTextBox(dc, g_panel.font_body,
-                    locked ? RGB(248, 220, 160) : RGB(196, 208, 226),
-                    text_r,
-                    PickLang(L"昼夜环境时间 (拖动滑块锁定 / 右键恢复自然)",
-                             L"Time of Day (Drag to lock / Right-Click Auto)"),
-                    DT_LEFT | DT_VCENTER);
-
-        DrawTimeSlider(dc, zones[time_s_idx].rect, cfg.time_of_day_hours, locked, sld_hover, sld_drag);
-    }
-
-    // Row 3: 5 Time Pills
-    {
-        const int effective_hour = (cfg.time_of_day_hours >= 0) ? cfg.time_of_day_hours : GetTimeOfDayHours();
-        const struct {
-            HitTargetKind kind;
-        } kTimePills[5] = {
-            {HitTargetKind::TimeAuto},
-            {HitTargetKind::TimeDawn},
-            {HitTargetKind::TimeNoon},
-            {HitTargetKind::TimeDusk},
-            {HitTargetKind::TimeMidnight},
-        };
-        for (int i = 0; i < 5; ++i) {
-            const size_t z_idx = ZoneIndexByKind(kTimePills[i].kind);
-            const RECT& r = zones[z_idx].rect;
-            bool active = false;
-            if (i == 0) {
-                active = !cfg.time_of_day_locked || (cfg.time_of_day_hours < 0);
-            } else if (i == 1) {
-                active = cfg.time_of_day_locked && (std::abs(effective_hour - 6) <= 1);
-            } else if (i == 2) {
-                active = cfg.time_of_day_locked && (std::abs(effective_hour - 12) <= 1);
-            } else if (i == 3) {
-                active = cfg.time_of_day_locked && (std::abs(effective_hour - 18) <= 1);
-            } else if (i == 4) {
-                active = cfg.time_of_day_locked && (effective_hour >= 23 || effective_hour <= 1);
+        const auto draw_tab_btn = [&](HitTargetKind kind, int tab_id, bool badge_on) {
+            const size_t idx = ZoneIndexByKind(kind);
+            const bool active = (g_panel.active_tab == tab_id);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(idx));
+            const COLORREF fill = active ? RGB(38, 92, 156)
+                                         : (hovered ? RGB(34, 44, 62) : RGB(22, 28, 40));
+            const COLORREF border = active ? RGB(114, 196, 255)
+                                           : (hovered ? RGB(86, 128, 186) : RGB(48, 58, 78));
+            DrawBorderRect(dc, zones[idx].rect, fill, border, 6);
+            wchar_t tab_txt[96] = {};
+            if (badge_on) {
+                swprintf_s(tab_txt, L"%ls  %ls", ZoneLabel(zones[idx]), PickLang(L"[开]", L"[ON]"));
+            } else {
+                swprintf_s(tab_txt, L"%ls", ZoneLabel(zones[idx]));
             }
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
+                        active ? RGB(246, 252, 255) : (badge_on ? RGB(144, 232, 190) : RGB(178, 192, 214)),
+                        zones[idx].rect, tab_txt, DT_CENTER | DT_VCENTER);
+        };
+        draw_tab_btn(HitTargetKind::TabLighting, 0, false);
+        draw_tab_btn(HitTargetKind::TabInkPresets, 1, cfg.ink_preset > 0);
+    }
+
+    if (g_panel.active_tab == 0) {
+        // ==================== TAB 0: Lighting, Filter, LUT, SMAA, Weather ====================
+        DrawSectionHeader(dc, 86, PickLang(L"实时渲染与画质开关", L"Real-Time Render Toggles"));
+        const bool toggle_states[9] = {
+            cfg.phase3_enhance,
+            cfg.af_point_enhance,
+            cfg.p0_rimlit_enhance,
+            cfg.n5_ibl_wrap_enabled,
+            cfg.ao_enabled,
+            cfg.p0_sscs_enabled,
+            cfg.p1_soft_particles,
+            cfg.p2_aerial_vignette,
+            cfg.p2_ssr_enabled,
+        };
+        const bool all_on = std::all_of(std::begin(toggle_states), std::end(toggle_states), [](bool v) { return v; });
+        const bool all_off = std::all_of(std::begin(toggle_states), std::end(toggle_states), [](bool v) { return !v; });
+        bool all_default_str = true;
+        for (size_t i = 0; i < kLightingSliderCount; ++i) {
+            const auto& spec = kSliderSpecs[i];
+            if (ClampSliderValue(spec, cfg.*(spec.member)) != spec.default_val) {
+                all_default_str = false;
+                break;
+            }
+        }
+        {
+            const size_t rst_idx = ZoneIndexByKind(HitTargetKind::ResetStrengths);
+            const bool h_rst = (g_panel.hover_index == static_cast<int>(rst_idx));
+            DrawBorderRect(dc, zones[rst_idx].rect,
+                           all_default_str ? RGB(26, 36, 48) : (h_rst ? RGB(58, 86, 128) : RGB(36, 56, 86)),
+                           all_default_str ? RGB(58, 74, 98) : (h_rst ? RGB(126, 192, 255) : RGB(94, 152, 220)), 5);
+            DrawTextBox(dc, g_panel.font_small,
+                        all_default_str ? RGB(156, 176, 204) : RGB(224, 240, 255),
+                        zones[rst_idx].rect, ZoneLabel(zones[rst_idx]), DT_CENTER | DT_VCENTER);
+
+            const size_t on_idx = ZoneIndexByKind(HitTargetKind::ToggleAllOn);
+            const bool h_on = (g_panel.hover_index == static_cast<int>(on_idx));
+            DrawBorderRect(dc, zones[on_idx].rect,
+                           all_on ? RGB(36, 120, 88) : (h_on ? RGB(42, 68, 58) : RGB(26, 36, 48)),
+                           all_on ? RGB(104, 228, 174) : (h_on ? RGB(92, 186, 142) : RGB(56, 78, 96)), 5);
+            DrawTextBox(dc, g_panel.font_small,
+                        all_on ? RGB(240, 255, 248) : RGB(178, 224, 198),
+                        zones[on_idx].rect, ZoneLabel(zones[on_idx]), DT_CENTER | DT_VCENTER);
+
+            const size_t off_idx = ZoneIndexByKind(HitTargetKind::ToggleAllOff);
+            const bool h_off = (g_panel.hover_index == static_cast<int>(off_idx));
+            DrawBorderRect(dc, zones[off_idx].rect,
+                           all_off ? RGB(126, 52, 58) : (h_off ? RGB(68, 42, 52) : RGB(26, 36, 48)),
+                           all_off ? RGB(232, 118, 128) : (h_off ? RGB(188, 98, 108) : RGB(68, 62, 82)), 5);
+            DrawTextBox(dc, g_panel.font_small,
+                        all_off ? RGB(255, 240, 242) : RGB(224, 182, 188),
+                        zones[off_idx].rect, ZoneLabel(zones[off_idx]), DT_CENTER | DT_VCENTER);
+        }
+        for (int i = 0; i < 9; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::TogglePhase3) + i));
+            const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
+            const size_t s_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx));
+            const RECT& tog_r = zones[z_idx].rect;
+            const RECT& sld_r = zones[s_idx].rect;
+            const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
+            const bool tog_hover = (g_panel.hover_index == static_cast<int>(z_idx));
+            const bool sld_hover = (g_panel.hover_index == static_cast<int>(s_idx));
+            const bool sld_drag = (g_panel.active_slider_index == slider_idx);
+            const bool on = toggle_states[i];
+
+            const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
+                                                                             : (on ? RGB(48, 86, 118) : RGB(42, 49, 64));
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
+            DrawBorderRect(dc, box,
+                           on ? RGB(42, 168, 116) : RGB(20, 24, 34),
+                           on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
+            if (on) {
+                DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓",
+                            DT_CENTER | DT_VCENTER);
+            }
+
+            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        on ? RGB(232, 240, 250) : RGB(148, 158, 176),
+                        text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
+
+            RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
+            DrawTextBox(dc, g_panel.font_small,
+                        on ? RGB(102, 232, 170) : RGB(128, 134, 150),
+                        tag_r, on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
+                        DT_RIGHT | DT_VCENTER);
+
+            DrawIntensitySlider(dc, sld_r, cfg.*(kSliderSpecs[static_cast<size_t>(slider_idx)].member),
+                                on, sld_hover, sld_drag);
+        }
+
+        // Section 2: Style Filter pills + strength slider
+        DrawSectionHeader(dc, 388, PickLang(L"画面风格滤镜", L"Visual Style Filter"));
+        DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
+                    RECT{344, 384, 406, 406}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+        {
+            const size_t s8_idx = ZoneIndexByKind(HitTargetKind::Slider8);
+            DrawIntensitySlider(dc, zones[s8_idx].rect, cfg.p2_filter_strength,
+                                cfg.p2_filter_preset > 0,
+                                g_panel.hover_index == static_cast<int>(s8_idx),
+                                g_panel.active_slider_index == 8);
+        }
+        for (int i = 0; i < 3; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::FilterOff) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.p2_filter_preset == i);
             const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-            const COLORREF fill = active ? RGB(144, 98, 38)
+            const COLORREF fill = active ? RGB(42, 112, 186)
+                                         : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = active ? RGB(114, 194, 255)
+                                           : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
+                        active ? RGB(248, 252, 255) : RGB(196, 206, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Section 3: 3D LUT Color Grading pills + hint + strength slider
+        DrawSectionHeader(dc, 450, PickLang(L"3D LUT 电影调色", L"3D LUT Color Grading"));
+        DrawTextBox(dc, g_panel.font_small, RGB(218, 182, 116),
+                    RECT{174, 446, 344, 468},
+                    PickLang(L"外部: TL2_CustomLUT.cube", L"File: TL2_CustomLUT.cube"),
+                    DT_LEFT | DT_VCENTER);
+        DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
+                    RECT{344, 446, 406, 468}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+        {
+            const size_t s9_idx = ZoneIndexByKind(HitTargetKind::Slider9);
+            DrawIntensitySlider(dc, zones[s9_idx].rect, cfg.p2_lut_strength,
+                                cfg.p2_lut_preset > 0,
+                                g_panel.hover_index == static_cast<int>(s9_idx),
+                                g_panel.active_slider_index == 9);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::LutOff) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.p2_lut_preset == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active ? RGB(144, 92, 38)
                                          : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
             const COLORREF border = active ? RGB(246, 184, 98)
                                            : (hovered ? RGB(172, 140, 92) : RGB(52, 62, 82));
-            DrawBorderRect(dc, r, fill, border, 5);
-            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
                         active ? RGB(255, 248, 236) : RGB(196, 206, 224),
                         r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
         }
-    }
 
-    // Section 6: Built-in presets
-    DrawSectionHeader(dc, 644, PickLang(L"内置预设 (一键切换)", L"Built-in Presets (One-Click)"));
-    for (int i = 0; i < 3; ++i) {
-        const size_t z_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::BuiltinFullHd) + i));
-        const RECT& r = zones[z_idx].rect;
-        const bool matches = (cfg == MakeBuiltinPreset(i));
-        const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-        const COLORREF fill = matches ? RGB(36, 116, 98)
-                                      : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-        const COLORREF border = matches ? RGB(98, 224, 184)
-                                        : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
-        DrawBorderRect(dc, r, fill, border, 6);
-        DrawTextBox(dc, matches ? g_panel.font_section : g_panel.font_body,
-                    matches ? RGB(244, 255, 250) : RGB(198, 208, 224),
-                    r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-    }
-
-    // Section 7: 10 Custom Presets (2 columns x 5 rows)
-    DrawSectionHeader(dc, 702,
-                      PickLang(L"自定义预设 (10个槽位 · 点击名称切换 / 点 [保存] 覆盖)",
-                               L"Custom Presets (10 Slots · Click Slot to Load / [Save])"));
-    for (int i = 0; i < kCustomPresetCount; ++i) {
-        const size_t load_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i));
-        const size_t save_idx = ZoneIndexByKind(
-            static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i));
-        const PresetSlot& slot = g_panel.presets[static_cast<size_t>(i)];
-
-        const bool load_hover = (g_panel.hover_index == static_cast<int>(load_idx));
-        const bool load_active = slot.used && (cfg == slot.cfg) && (g_panel.active_custom_slot == i);
-        const COLORREF load_fill = load_active ? RGB(42, 102, 168)
-                                               : (load_hover ? RGB(36, 46, 66) : RGB(24, 30, 42));
-        const COLORREF load_border = load_active ? RGB(114, 192, 255)
-                                                 : (load_hover ? RGB(92, 148, 218)
-                                                               : (slot.used ? RGB(58, 76, 104) : RGB(42, 48, 62)));
-        DrawBorderRect(dc, zones[load_idx].rect, load_fill, load_border, 5);
-
-        wchar_t slot_label[96] = {};
-        if (slot.used) {
-            const std::wstring summary = FormatPresetSummary(slot.cfg, en);
-            swprintf_s(slot_label, en ? L"Slot %d [%ls]%ls" : L"预设%d [%ls]%ls",
-                       i + 1, summary.c_str(), (cfg == slot.cfg) ? L"★" : L"");
-        } else {
-            swprintf_s(slot_label, en ? L"Slot %d  (Empty)" : L"预设 %d  (空)", i + 1);
+        // Section 4: SMAA 1x Anti-Aliasing
+        DrawSectionHeader(dc, 512, PickLang(L"SMAA 1x 亚像素形态学抗锯齿", L"SMAA 1x Anti-Aliasing"));
+        DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
+                    RECT{344, 508, 594, 530},
+                    PickLang(L"0.2ms 极速 · 3D轮廓平滑 · 纯净UI", L"0.2ms · Clean UI · Crisp Silhouettes"),
+                    DT_RIGHT | DT_VCENTER);
+        for (int i = 0; i < 3; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::SmaaOff) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.smaa_mode == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active ? RGB(38, 112, 142)
+                                         : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = active ? RGB(98, 214, 240)
+                                           : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
+                        active ? RGB(244, 252, 255) : RGB(196, 206, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
         }
-        RECT label_r = zones[load_idx].rect;
-        label_r.left += 7;
-        label_r.right -= 5;
-        DrawTextBox(dc, g_panel.font_small,
-                    slot.used ? RGB(232, 240, 252) : RGB(128, 138, 156),
-                    label_r, slot_label, DT_LEFT | DT_VCENTER);
 
-        const bool save_hover = (g_panel.hover_index == static_cast<int>(save_idx));
-        DrawBorderRect(dc, zones[save_idx].rect,
-                       save_hover ? RGB(60, 120, 88) : RGB(32, 42, 58),
-                       save_hover ? RGB(116, 224, 164) : RGB(66, 82, 108), 5);
-        DrawTextBox(dc, g_panel.font_small, RGB(214, 242, 224), zones[save_idx].rect,
-                    ZoneLabel(zones[save_idx]), DT_CENTER | DT_VCENTER);
+        // Section 5: Weather & Time of Day
+        DrawSectionHeader(dc, 574, PickLang(L"天气与游戏环境时间", L"Weather & In-Game Time of Day"));
+        {
+            const size_t z_idx = ZoneIndexByKind(HitTargetKind::ToggleWeatherRain);
+            const size_t s_idx = ZoneIndexByKind(HitTargetKind::Slider10);
+            const RECT& tog_r = zones[z_idx].rect;
+            const RECT& sld_r = zones[s_idx].rect;
+            const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
+            const bool tog_hover = (g_panel.hover_index == static_cast<int>(z_idx));
+            const bool sld_hover = (g_panel.hover_index == static_cast<int>(s_idx));
+            const bool sld_drag = (g_panel.active_slider_index == 10);
+            const bool rain_on = cfg.weather_rain_enabled;
+
+            const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
+                                                                             : (rain_on ? RGB(48, 86, 118) : RGB(42, 49, 64));
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
+            DrawBorderRect(dc, box,
+                           rain_on ? RGB(42, 168, 116) : RGB(20, 24, 34),
+                           rain_on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
+            if (rain_on) {
+                DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
+            }
+
+            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        rain_on ? RGB(232, 240, 250) : RGB(148, 158, 176),
+                        text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
+
+            RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
+            DrawTextBox(dc, g_panel.font_small,
+                        rain_on ? RGB(102, 232, 170) : RGB(128, 134, 150),
+                        tag_r, rain_on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
+                        DT_RIGHT | DT_VCENTER);
+
+            DrawIntensitySlider(dc, sld_r, cfg.weather_rain_strength, rain_on, sld_hover, sld_drag);
+        }
+        {
+            const size_t time_s_idx = ZoneIndexByKind(HitTargetKind::SliderTime);
+            const RECT label_r{kPaddingX, 628, kSliderZoneLeft - 4, 628 + 27};
+            const bool sld_hover = (g_panel.hover_index == static_cast<int>(time_s_idx));
+            const bool sld_drag = (g_panel.active_slider_index == kSliderTimeIndex);
+            const bool locked = cfg.time_of_day_locked && (cfg.time_of_day_hours >= 0);
+
+            const COLORREF row_fill = (sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (sld_hover || sld_drag) ? RGB(92, 152, 226)
+                                                                : (locked ? RGB(144, 108, 48) : RGB(42, 49, 64));
+            const RECT row_r{kPaddingX, 628, kSliderZoneRight, 628 + 27};
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            RECT text_r{label_r.left + 12, label_r.top, label_r.right - 10, label_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        locked ? RGB(248, 220, 160) : RGB(196, 208, 226),
+                        text_r,
+                        PickLang(L"昼夜环境时间 (拖动滑块锁定 / 右键恢复自然)",
+                                 L"Time of Day (Drag to lock / Right-Click Auto)"),
+                        DT_LEFT | DT_VCENTER);
+
+            DrawTimeSlider(dc, zones[time_s_idx].rect, cfg.time_of_day_hours, locked, sld_hover, sld_drag);
+        }
+        {
+            const int effective_hour = (cfg.time_of_day_hours >= 0) ? cfg.time_of_day_hours : GetTimeOfDayHours();
+            const HitTargetKind kTimePills[5] = {
+                HitTargetKind::TimeAuto,
+                HitTargetKind::TimeDawn,
+                HitTargetKind::TimeNoon,
+                HitTargetKind::TimeDusk,
+                HitTargetKind::TimeMidnight,
+            };
+            for (int i = 0; i < 5; ++i) {
+                const size_t z_idx = ZoneIndexByKind(kTimePills[i]);
+                const RECT& r = zones[z_idx].rect;
+                bool active = false;
+                if (i == 0) {
+                    active = !cfg.time_of_day_locked || (cfg.time_of_day_hours < 0);
+                } else if (i == 1) {
+                    active = cfg.time_of_day_locked && (std::abs(effective_hour - 6) <= 1);
+                } else if (i == 2) {
+                    active = cfg.time_of_day_locked && (std::abs(effective_hour - 12) <= 1);
+                } else if (i == 3) {
+                    active = cfg.time_of_day_locked && (std::abs(effective_hour - 18) <= 1);
+                } else if (i == 4) {
+                    active = cfg.time_of_day_locked && (effective_hour >= 23 || effective_hour <= 1);
+                }
+                const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+                const COLORREF fill = active ? RGB(144, 98, 38)
+                                             : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+                const COLORREF border = active ? RGB(246, 184, 98)
+                                               : (hovered ? RGB(172, 140, 92) : RGB(52, 62, 82));
+                DrawBorderRect(dc, r, fill, border, 5);
+                DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+                            active ? RGB(255, 248, 236) : RGB(196, 206, 224),
+                            r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+            }
+        }
+    } else {
+        // ==================== TAB 1: Stylized Ink Studio & Presets ====================
+        DrawSectionHeader(dc, 86, PickLang(L"手绘实体剪影描边 (0.04ms · 射影二阶轮廓)",
+                                           L"Stylized Silhouette Ink (0.04ms · Projective Edge)"));
+        {
+            const wchar_t* badge = PickLang(L"状态: 关闭", L"Status: OFF");
+            COLORREF badge_col = RGB(132, 142, 162);
+            if (cfg.ink_preset == 4) {
+                badge = PickLang(L"状态: 自定义混搭", L"Status: Custom Mix");
+                badge_col = RGB(248, 204, 118);
+            } else if (cfg.ink_preset > 0) {
+                badge = PickLang(L"状态: 预设生效", L"Status: Preset Active");
+                badge_col = RGB(114, 232, 178);
+            }
+            DrawTextBox(dc, g_panel.font_small, badge_col,
+                        RECT{420, 84, 594, 104}, badge, DT_RIGHT | DT_VCENTER);
+        }
+
+        // Row 1: 4 Mode Pills
+        for (int i = 0; i < 4; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkOff) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.ink_preset == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active
+                                      ? (i == 0 ? RGB(92, 48, 56) : RGB(44, 118, 172))
+                                      : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = active
+                                        ? (i == 0 ? RGB(214, 114, 126) : RGB(118, 206, 255))
+                                        : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
+                        active ? RGB(248, 252, 255) : RGB(196, 206, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Row 2: 4 True-Color Ink Tint Pills with accurate ink swatch
+        const COLORREF kTintSwatches[4] = {
+            RGB(68, 118, 136),  // Adaptive Map
+            RGB(118, 52, 22),   // Warm Sepia
+            RGB(28, 66, 146),   // Cool Indigo
+            RGB(22, 24, 30),    // Charcoal
+        };
+        for (int i = 0; i < 4; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkTintAdaptive) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.ink_tint_mode == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active ? RGB(104, 74, 148)
+                                         : (hovered ? RGB(38, 48, 68) : RGB(24, 30, 42));
+            const COLORREF border = active ? RGB(194, 156, 252)
+                                           : (hovered ? RGB(132, 126, 188) : RGB(48, 58, 78));
+            DrawBorderRect(dc, r, fill, border, 5);
+            const RECT sw{r.left + 9, r.top + 8, r.left + 19, r.top + 18};
+            DrawBorderRect(dc, sw, kTintSwatches[i], RGB(210, 220, 236), 3);
+            RECT tr{r.left + 23, r.top, r.right - 4, r.bottom};
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+                        active ? RGB(250, 246, 255) : RGB(188, 198, 218),
+                        tr, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
+        }
+
+        // Rows 3..4: 2 Independent Ink Sliders
+        const bool ink_on = (cfg.ink_preset > 0);
+        for (int i = 0; i < 2; ++i) {
+            const int slider_idx = static_cast<int>(kLightingSliderCount) + i;
+            const size_t s_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i));
+            const RECT& row_r = zones[s_idx].rect;
+            const bool hovered = (g_panel.hover_index == static_cast<int>(s_idx));
+            const bool dragging = (g_panel.active_slider_index == slider_idx);
+            const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
+
+            const COLORREF row_fill = (hovered || dragging) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (hovered || dragging) ? RGB(92, 152, 226)
+                                                              : (ink_on ? RGB(64, 96, 136) : RGB(42, 49, 64));
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            RECT label_r{row_r.left + 12, row_r.top, kSliderZoneLeft - 8, row_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        ink_on ? RGB(232, 240, 250) : RGB(154, 164, 184),
+                        label_r, ZoneLabel(zones[s_idx]), DT_LEFT | DT_VCENTER);
+
+            const RECT sld_r{kSliderZoneLeft, row_r.top, kSliderZoneRight, row_r.bottom};
+            DrawIntensitySlider(dc, sld_r, cfg.*(spec.member), ink_on, hovered, dragging,
+                                spec.min_val, spec.max_val, (i == 1) ? 100 : 100);
+        }
+
+        // Section B: Built-in presets
+        DrawSectionHeader(dc, 264, PickLang(L"内置预设 (一键切换)", L"Built-in Presets (One-Click)"));
+        for (int i = 0; i < 3; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::BuiltinFullHd) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool matches = (cfg == MakeBuiltinPreset(i));
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = matches ? RGB(36, 116, 98)
+                                          : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = matches ? RGB(98, 224, 184)
+                                            : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, matches ? g_panel.font_section : g_panel.font_body,
+                        matches ? RGB(244, 255, 250) : RGB(198, 208, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Section C: 10 Custom Presets (2 columns x 5 rows)
+        DrawSectionHeader(dc, 336,
+                          PickLang(L"自定义预设 (10个槽位 · 自动保存光影/描边/时间 · 点 [保存] 覆盖)",
+                                   L"Custom Presets (10 Slots · Saves All Lighting & Ink · Click [Save])"));
+        for (int i = 0; i < kCustomPresetCount; ++i) {
+            const size_t load_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i));
+            const size_t save_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i));
+            const PresetSlot& slot = g_panel.presets[static_cast<size_t>(i)];
+
+            const bool load_hover = (g_panel.hover_index == static_cast<int>(load_idx));
+            const bool load_active = slot.used && (cfg == slot.cfg) && (g_panel.active_custom_slot == i);
+            const COLORREF load_fill = load_active ? RGB(42, 102, 168)
+                                                   : (load_hover ? RGB(36, 46, 66) : RGB(24, 30, 42));
+            const COLORREF load_border = load_active ? RGB(114, 192, 255)
+                                                     : (load_hover ? RGB(92, 148, 218)
+                                                                   : (slot.used ? RGB(58, 76, 104) : RGB(42, 48, 62)));
+            DrawBorderRect(dc, zones[load_idx].rect, load_fill, load_border, 5);
+
+            wchar_t slot_label[96] = {};
+            if (slot.used) {
+                const std::wstring summary = FormatPresetSummary(slot.cfg, en);
+                swprintf_s(slot_label, en ? L"Slot %d [%ls]%ls" : L"预设%d [%ls]%ls",
+                           i + 1, summary.c_str(), (cfg == slot.cfg) ? L"★" : L"");
+            } else {
+                swprintf_s(slot_label, en ? L"Slot %d  (Empty)" : L"预设 %d  (空)", i + 1);
+            }
+            RECT label_r = zones[load_idx].rect;
+            label_r.left += 7;
+            label_r.right -= 5;
+            DrawTextBox(dc, g_panel.font_small,
+                        slot.used ? RGB(232, 240, 252) : RGB(128, 138, 156),
+                        label_r, slot_label, DT_LEFT | DT_VCENTER);
+
+            const bool save_hover = (g_panel.hover_index == static_cast<int>(save_idx));
+            DrawBorderRect(dc, zones[save_idx].rect,
+                           save_hover ? RGB(60, 120, 88) : RGB(32, 42, 58),
+                           save_hover ? RGB(116, 224, 164) : RGB(66, 82, 108), 5);
+            DrawTextBox(dc, g_panel.font_small, RGB(214, 242, 224), zones[save_idx].rect,
+                        ZoneLabel(zones[save_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Clean Guide Card at bottom of Tab 1 (y = 538..668)
+        {
+            const RECT card{kPaddingX, 538, static_cast<LONG>(kPanelWidth - kPaddingX), 668};
+            DrawBorderRect(dc, card, RGB(21, 27, 39), RGB(44, 58, 82), 6);
+            DrawTextBox(dc, g_panel.font_section, RGB(144, 206, 255),
+                        RECT{card.left + 12, card.top + 10, card.right - 12, card.top + 28},
+                        PickLang(L"手绘剪影描边说明 (关闭 SSAO 也可独立运行 · 零特效/UI污染)",
+                                 L"Stylized Silhouette Guide (Works Without SSAO · Zero Particle/UI Contamination)"),
+                        DT_LEFT | DT_VCENTER);
+            DrawTextBox(dc, g_panel.font_small, RGB(182, 198, 222),
+                        RECT{card.left + 12, card.top + 36, card.right - 12, card.top + 54},
+                        PickLang(L"• 精致细线 (55%·100%): 细腻 1px 轮廓  |  手绘标准 (80%·150%): 暖褐插画风",
+                                 L"• Fine Ink (55%·100%): Subtle 1px edge  |  Hand-Drawn (80%·150%): Warm sepia"),
+                        DT_LEFT | DT_VCENTER);
+            DrawTextBox(dc, g_panel.font_small, RGB(182, 198, 222),
+                        RECT{card.left + 12, card.top + 60, card.right - 12, card.top + 78},
+                        PickLang(L"• 美漫粗墨 (100%·200%): 无主之地硬朗炭黑粗笔锋，角色/武器/宠物立体感拉满",
+                                 L"• Comic Bold (100%·200%): Punchy Borderlands-style charcoal silhouette stroke"),
+                        DT_LEFT | DT_VCENTER);
+            DrawTextBox(dc, g_panel.font_small, RGB(154, 188, 174),
+                        RECT{card.left + 12, card.top + 84, card.right - 12, card.top + 102},
+                        PickLang(L"• 墨水色调采用双源真显色混合，深红棕/冷靛蓝/自适应地图色均可清晰呈现",
+                                 L"• True dual-source alpha ink tinting keeps sepia/indigo/adaptive hues vivid"),
+                        DT_LEFT | DT_VCENTER);
+            DrawTextBox(dc, g_panel.font_small, RGB(142, 168, 198),
+                        RECT{card.left + 12, card.top + 106, card.right - 12, card.top + 124},
+                        PickLang(L"• 拖动任意描边滑块自动开启；滚轮可 5% 步进微调，右键滑块恢复默认",
+                                 L"• Dragging sliders auto-enables Ink; Wheel adjusts by 5%; Right-Click resets"),
+                        DT_LEFT | DT_VCENTER);
+        }
     }
 
     // Bottom footer bar
@@ -1286,6 +1525,15 @@ void PaintPanelToDibLocked() {
                                          L"Detected <GameRoot>\\TL2_CustomLUT.cube — click to enable (hot-reload)")
                               : PickLang(L"用法: 将 3D .cube 改名为 TL2_CustomLUT.cube 放游戏根目录（支持热重载）",
                                          L"Usage: Rename 3D .cube to TL2_CustomLUT.cube in game root (hot-reload)");
+        } else if (hover_kind == HitTargetKind::InkFine) {
+            footer_text = PickLang(L"精致细线: 55% 轮廓 · 100% 细笔 · 自适应地图色调",
+                                   L"Fine Ink: 55% Outline · 100% Fine Stroke · Adaptive Map Tint");
+        } else if (hover_kind == HitTargetKind::InkStandard) {
+            footer_text = PickLang(L"手绘标准: 80% 轮廓 · 150% 笔锋 · 暖褐手绘墨水",
+                                   L"Hand-Drawn: 80% Outline · 150% Stroke · Warm Sepia Ink");
+        } else if (hover_kind == HitTargetKind::InkComicBold) {
+            footer_text = PickLang(L"美漫粗墨: 100% 轮廓 · 200% 近粗远细笔锋 · 暗黑炭墨 (推荐)",
+                                   L"Comic Bold: 100% Outline · 200% Tapered Pen · Charcoal Ink (Recommended)");
         } else if (hover_kind == HitTargetKind::LangZh) {
             footer_text = L"切换界面语言为简体中文";
         } else if (hover_kind == HitTargetKind::LangEn) {
@@ -1324,13 +1572,29 @@ void HandleHitClickLocked(int hit_idx) {
             SetStatusBilingualLocked(L"UI language switched to: English",
                                      L"UI language switched to: English");
             break;
+        case HitTargetKind::TabLighting:
+            if (g_panel.active_tab != 0) {
+                g_panel.active_tab = 0;
+                g_panel.hover_index = -1;
+                g_panel.active_slider_index = -1;
+                g_panel.dirty = true;
+            }
+            return;
+        case HitTargetKind::TabInkPresets:
+            if (g_panel.active_tab != 1) {
+                g_panel.active_tab = 1;
+                g_panel.hover_index = -1;
+                g_panel.active_slider_index = -1;
+                g_panel.dirty = true;
+            }
+            return;
         case HitTargetKind::ResetStrengths: {
-            for (const auto& spec : kSliderSpecs) {
-                spec.set_fn(100);
+            for (size_t i = 0; i < kLightingSliderCount; ++i) {
+                kSliderSpecs[i].set_fn(kSliderSpecs[i].default_val);
             }
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"已将全部 12 项渲染强度恢复为默认 100%",
-                                     L"All 12 render strength sliders reset to 100%");
+            SetStatusBilingualLocked(L"已将全部 12 项光影强度恢复为默认 100%",
+                                     L"All 12 lighting strength sliders reset to 100%");
             break;
         }
         case HitTargetKind::ToggleAllOn:
@@ -1583,6 +1847,51 @@ void HandleHitClickLocked(int hit_idx) {
                                      L"Game time set to: Midnight (24:00)");
             break;
         }
+        case HitTargetKind::InkOff: {
+            SetInkPreset(0);
+            g_panel.active_custom_slot = -1;
+            SetStatusBilingualLocked(L"手绘实体剪影描边已关闭",
+                                     L"Stylized Silhouette Ink disabled");
+            break;
+        }
+        case HitTargetKind::InkFine:
+        case HitTargetKind::InkStandard:
+        case HitTargetKind::InkComicBold: {
+            const int p = static_cast<int>(kind) - static_cast<int>(HitTargetKind::InkOff);
+            const auto& r = kInkRecipes[static_cast<size_t>(p - 1)];
+            SetInkPreset(p);
+            SetInkSilhouettePct(r.sil);
+            SetInkWeightPct(r.weight);
+            SetInkTintMode(r.tint);
+            g_panel.active_custom_slot = -1;
+            const wchar_t* names_zh[3] = {L"精致细线 (55%·100%)", L"手绘标准 (80%·150%)", L"美漫粗墨 (100%·200%)"};
+            const wchar_t* names_en[3] = {L"Fine Ink (55%·100%)", L"Hand-Drawn (80%·150%)", L"Comic Bold (100%·200%)"};
+            wchar_t msg_zh[96] = {};
+            wchar_t msg_en[96] = {};
+            swprintf_s(msg_zh, L"手绘描边风格已切换: %ls", names_zh[p - 1]);
+            swprintf_s(msg_en, L"Stylized Ink preset: %ls", names_en[p - 1]);
+            SetStatusBilingualLocked(msg_zh, msg_en);
+            break;
+        }
+        case HitTargetKind::InkTintAdaptive:
+        case HitTargetKind::InkTintWarm:
+        case HitTargetKind::InkTintCool:
+        case HitTargetKind::InkTintCharcoal: {
+            const int mode = static_cast<int>(kind) - static_cast<int>(HitTargetKind::InkTintAdaptive);
+            SetInkTintMode(mode);
+            if (GetInkPreset() > 0) {
+                SetInkPreset(DetectMatchingInkPreset(GetInkSilhouettePct(), GetInkWeightPct(), mode));
+            }
+            g_panel.active_custom_slot = -1;
+            const wchar_t* tints_zh[4] = {L"自适应地图色", L"暖褐手绘墨", L"冷靛墨水", L"暗黑炭墨"};
+            const wchar_t* tints_en[4] = {L"Adaptive Map Hue", L"Warm Sepia", L"Cool Indigo", L"Charcoal"};
+            wchar_t msg_zh[96] = {};
+            wchar_t msg_en[96] = {};
+            swprintf_s(msg_zh, L"墨水色调已设为: %ls", tints_zh[mode]);
+            swprintf_s(msg_en, L"Ink tint set to: %ls", tints_en[mode]);
+            SetStatusBilingualLocked(msg_zh, msg_en);
+            break;
+        }
         case HitTargetKind::BuiltinFullHd:
             ApplyVisualConfigToEngine(MakeBuiltinPreset(0));
             g_panel.active_custom_slot = -1;
@@ -1776,7 +2085,8 @@ LRESULT CALLBACK PanelHookWndProc(
                         SetStatusBilingualLocked(msg_zh, msg_en);
                         g_panel.dirty = true;
                     } else {
-                        ApplyEffectStrengthByIndex(g_panel.active_slider_index, PctFromTrackX(local_x));
+                        ApplyEffectStrengthByIndex(g_panel.active_slider_index,
+                                                   PctFromTrackXForSlider(g_panel.active_slider_index, local_x));
                     }
                     g_panel.cursor_panel.x = static_cast<LONG>(rt_x);
                     g_panel.cursor_panel.y = static_cast<LONG>(rt_y);
@@ -1795,7 +2105,8 @@ LRESULT CALLBACK PanelHookWndProc(
                         swprintf_s(msg_en, L"Game time locked at: %02d:00", h);
                         SetStatusBilingualLocked(msg_zh, msg_en);
                     } else {
-                        ApplyEffectStrengthByIndex(g_panel.active_slider_index, PctFromTrackX(local_x));
+                        ApplyEffectStrengthByIndex(g_panel.active_slider_index,
+                                                   PctFromTrackXForSlider(g_panel.active_slider_index, local_x));
                     }
                     g_panel.active_slider_index = -1;
                     need_release_capture = (::GetCapture() == hwnd);
@@ -1828,12 +2139,15 @@ LRESULT CALLBACK PanelHookWndProc(
                                 g_panel.drag_offset_x = local_x;
                                 g_panel.drag_offset_y = local_y;
                                 need_set_capture = true;
-                            } else if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider11) {
-                                if (local_x <= kSliderTrackRight + 8) {
-                                    const int s_idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::Slider0);
+                            } else if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider13) {
+                                const int s_idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::Slider0);
+                                const bool in_track = (s_idx >= static_cast<int>(kLightingSliderCount))
+                                                          ? (local_x >= kSliderTrackLeft - 8 && local_x <= kSliderTrackRight + 8)
+                                                          : (local_x <= kSliderTrackRight + 8);
+                                if (in_track) {
                                     g_panel.active_slider_index = s_idx;
                                     need_set_capture = true;
-                                    ApplyEffectStrengthByIndex(s_idx, PctFromTrackX(local_x));
+                                    ApplyEffectStrengthByIndex(s_idx, PctFromTrackXForSlider(s_idx, local_x));
                                 }
                             } else if (kind == HitTargetKind::SliderTime) {
                                 if (local_x <= kSliderTrackRight + 8) {
@@ -1859,9 +2173,9 @@ LRESULT CALLBACK PanelHookWndProc(
                         } else if (msg == WM_RBUTTONDOWN && new_hover >= 0) {
                             const HitTargetKind kind =
                                 GetHitZones()[static_cast<size_t>(new_hover)].kind;
-                            if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider11) {
+                            if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider13) {
                                 const int s_idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::Slider0);
-                                ApplyEffectStrengthByIndex(s_idx, 100);
+                                ApplyEffectStrengthByIndex(s_idx, kSliderSpecs[static_cast<size_t>(s_idx)].default_val);
                                 SaveConfigFileLocked(nullptr);
                             } else if (kind == HitTargetKind::SliderTime) {
                                 SetTimeOfDayLocked(false);
@@ -1876,7 +2190,7 @@ LRESULT CALLBACK PanelHookWndProc(
                             const HitTargetKind kind =
                                 GetHitZones()[static_cast<size_t>(new_hover)].kind;
                             int s_idx = -1;
-                            if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider11) {
+                            if (kind >= HitTargetKind::Slider0 && kind <= HitTargetKind::Slider13) {
                                 s_idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::Slider0);
                             } else if (kind >= HitTargetKind::TogglePhase3 && kind <= HitTargetKind::ToggleP2Ssr) {
                                 const size_t row = static_cast<size_t>(kind) - static_cast<size_t>(HitTargetKind::TogglePhase3);
@@ -1955,8 +2269,10 @@ VisualConfig CaptureVisualConfigFromEngine() {
     cfg.weather_rain_strength = GetWeatherRainStrengthPct();
     cfg.time_of_day_locked = IsTimeOfDayLocked();
     cfg.time_of_day_hours = cfg.time_of_day_locked ? GetTimeOfDayHours() : -1;
+    cfg.ink_preset = ClampInkPreset(GetInkPreset());
+    cfg.ink_tint_mode = ClampInkTintMode(GetInkTintMode());
     for (const auto& spec : kSliderSpecs) {
-        cfg.*(spec.member) = ClampStrengthPct(spec.get_fn());
+        cfg.*(spec.member) = ClampSliderValue(spec, spec.get_fn());
     }
     return cfg;
 }
@@ -1983,8 +2299,10 @@ void ApplyVisualConfigToEngine(const VisualConfig& cfg) {
         SetTimeOfDayLocked(false);
         SetTimeOfDayHours(-1);
     }
+    SetInkPreset(ClampInkPreset(cfg.ink_preset));
+    SetInkTintMode(ClampInkTintMode(cfg.ink_tint_mode));
     for (const auto& spec : kSliderSpecs) {
-        spec.set_fn(ClampStrengthPct(cfg.*(spec.member)));
+        spec.set_fn(ClampSliderValue(spec, cfg.*(spec.member)));
     }
 }
 
@@ -2149,6 +2467,7 @@ void ResetConfigPanelStateForTest() {
     std::lock_guard<std::mutex> lock(g_panel.mutex);
     g_panel.open = false;
     g_panel.dirty = true;
+    g_panel.active_tab = 0;
     g_panel.has_custom_pos = false;
     g_panel.dragging = false;
     g_panel.active_slider_index = -1;

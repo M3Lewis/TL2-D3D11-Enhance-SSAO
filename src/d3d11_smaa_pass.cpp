@@ -412,6 +412,12 @@ bool ExecuteSmaaPass(const SmaaRequest& req, PostLogFn logger) {
         return false;
     }
 
+    ID3D11ShaderResourceView* depth_2d_srv =
+        (g_st.depth_w == rt_desc.Width && g_st.depth_h == rt_desc.Height)
+            ? ((g_st.depth_sample_count > 1) ? g_st.depth_resolve_srv : g_st.depth_copy_srv)
+            : nullptr;
+    const int effective_smaa_mode = (req.smaa_mode == 2 && !depth_2d_srv) ? 1 : req.smaa_mode;
+
     // Upload CbSmaaParams
     CbSmaaParams cb{};
     cb.rt_metrics[0] = 1.0f / static_cast<float>(rt_desc.Width);
@@ -420,7 +426,7 @@ bool ExecuteSmaaPass(const SmaaRequest& req, PostLogFn logger) {
     cb.rt_metrics[3] = static_cast<float>(rt_desc.Height);
     cb.proj_z_and_mode[0] = req.proj_22;
     cb.proj_z_and_mode[1] = req.proj_23;
-    cb.proj_z_and_mode[2] = static_cast<float>(req.smaa_mode);
+    cb.proj_z_and_mode[2] = static_cast<float>(effective_smaa_mode);
     cb.proj_z_and_mode[3] = 0.0f;
     cb.vp_clamp[0] = (std::max)(0, req.vp_left);
     cb.vp_clamp[1] = (std::max)(0, req.vp_top);
@@ -471,7 +477,7 @@ bool ExecuteSmaaPass(const SmaaRequest& req, PostLogFn logger) {
 
     ID3D11ShaderResourceView* srvs_pass1[2] = {
         g_st.p2_copy_srv,
-        (req.smaa_mode == 2 && g_st.depth_copy_srv) ? g_st.depth_copy_srv : g_st.p2_copy_srv
+        (effective_smaa_mode == 2 && depth_2d_srv) ? depth_2d_srv : g_st.p2_copy_srv
     };
     req.ctx->PSSetShaderResources(0, 2, srvs_pass1);
     req.ctx->Draw(3, 0);
@@ -494,10 +500,10 @@ bool ExecuteSmaaPass(const SmaaRequest& req, PostLogFn logger) {
     req.ctx->PSSetShaderResources(0, 3, null_srvs);
 
     // ------------------------------------------------------------------------
-    // PASS 3: Neighborhood Blending -> target_rtv (Blend OFF overwrite)
+    // PASS 3: Neighborhood Blending -> target_rtv (RGB-only overwrite; preserves TL2 HDR/SDR Alpha mark)
     // ------------------------------------------------------------------------
     req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
-    req.ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFU);
+    req.ctx->OMSetBlendState(g_st.blend_debug_rgb, nullptr, 0xFFFFFFFFU);
     req.ctx->PSSetShader(g_ps_smaa_blend, nullptr, 0);
 
     ID3D11ShaderResourceView* srvs_pass3[3] = {

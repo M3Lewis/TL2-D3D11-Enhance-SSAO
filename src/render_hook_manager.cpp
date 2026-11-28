@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <string>
 
 #include "hook_utils.h"
@@ -218,6 +219,10 @@ std::atomic<int> g_p1_soft_particles_strength_pct{100};
 std::atomic<int> g_p2_aerial_vignette_strength_pct{100};
 std::atomic<int> g_p2_ssr_strength_pct{100};
 std::atomic<int> g_p2_lut_strength_pct{100};
+std::atomic<int> g_ink_preset{0};  // 0=Off, 1=Fine, 2=Standard, 3=ComicBold, 4=Custom
+std::atomic<int> g_ink_tint_mode{3};  // 0=AdaptiveMap, 1=WarmSepia, 2=CoolIndigo, 3=Charcoal
+std::atomic<int> g_ink_silhouette_pct{100};
+std::atomic<int> g_ink_weight_pct{200};
 std::atomic<bool> g_weather_rain_enabled{false};
 std::atomic<int> g_weather_rain_strength_pct{100};
 std::atomic<int> g_time_of_day_hours{-1};  // -1 = Auto
@@ -689,7 +694,9 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
     const bool sp_on = g_p1_soft_particles_enabled.load(std::memory_order_relaxed);
     const bool aerial_on = g_p2_aerial_vignette_enabled.load(std::memory_order_relaxed);
     const bool ssr_on = g_p2_ssr_enabled.load(std::memory_order_relaxed);
-    if (dbg_mode < 0 && !sp_on && !aerial_on && !ssr_on) {
+    const int ink_preset = g_ink_preset.load(std::memory_order_relaxed);
+    const bool ink_on = !is_menu && (ink_preset > 0);
+    if (dbg_mode < 0 && !sp_on && !aerial_on && !ssr_on && !ink_on) {
         return;
     }
     frame.ao_injected = true;
@@ -773,6 +780,10 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
     req.map_fog_rgb[2] = frame.fog_rgb[2];
     req.map_fog_start = frame.fog_start;
     req.map_fog_end = frame.fog_end;
+    req.ink_preset = (dbg_mode <= 0) ? ink_preset : 0;
+    req.ink_tint_mode = GetInkTintMode();
+    req.ink_silhouette_pct = GetInkSilhouettePct();
+    req.ink_weight_pct = GetInkWeightPct();
     const bool ok = ExecuteAoPass(req, g_log);
     frame.particle_depth_ready = ok && sp_on;
     g_world_depth_ready_for_particles.store(frame.particle_depth_ready, std::memory_order_release);
@@ -902,6 +913,10 @@ void TryDispatchSmaaForFrame(ActiveSceneFrame& frame) {
     if (frame.smaa_injected || !frame.ao_eligible || frame.world_geom_draws == 0) {
         return;
     }
+    // Isolate Main Menu from post-world SMAA full-target passes to keep UI/menu clean.
+    if (IsMainMenuActive()) {
+        return;
+    }
     const int smaa_mode = GetSmaaMode();
     if (smaa_mode <= 0) {
         return;
@@ -1007,6 +1022,62 @@ void DrawPanelOverlayForRenderTarget(void* rw) {
     SafeRelease(ctx);
 }
 
+bool IsRenderWindowReadyForOverlay(void* rw, HWND rw_hwnd) {
+    if (!rw || !rw_hwnd || !::IsWindow(rw_hwnd) || ::IsIconic(rw_hwnd) || !::IsWindowVisible(rw_hwnd)) {
+        return false;
+    }
+    RECT rc{};
+    if (!::GetClientRect(rw_hwnd, &rc)) {
+        return false;
+    }
+    const int cw = rc.right - rc.left;
+    const int ch = rc.bottom - rc.top;
+    if (cw < 160 || ch < 64) {
+        return false;
+    }
+    void* raw_rtv = nullptr;
+    if (!TryGetBorrowedRtView(rw, "ID3D11RenderTargetView", &raw_rtv) || !raw_rtv) {
+        return false;
+    }
+    const D3DResourceInfo info = InspectRtv(static_cast<ID3D11RenderTargetView*>(raw_rtv));
+    if (!info.valid || info.width < 160U || info.height < 64U) {
+        return false;
+    }
+    // Skip overlay draw on transition frames (e.g., Fullscreen Switch pending ResizeBuffers)
+    // where client rect no longer matches the old backbuffer dimensions.
+    const int dw = std::abs(cw - static_cast<int>(info.width));
+    const int dh = std::abs(ch - static_cast<int>(info.height));
+    return (dw <= 2 && dh <= 2);
+}
+
+// Why NOT: do not remove this stack scrub before calling g_orig_swap_buffers —
+// vanilla RenderSystem_Direct3D11.dll D3D11RenderWindow::swapBuffers (RVA 0x232A5)
+// reads an uninitialized local HRESULT at [rsp+44h] when [this+0x13B]==0; stack bytes
+// left behind by D3D11StateGuard (e.g., 0xFFFFFFFF) trigger a bogus FAILED(hr) exception.
+__declspec(noinline) void ScrubDownstreamStackForSwapBuffers() {
+    volatile uint8_t scratch[1024];
+    for (size_t i = 0; i < sizeof(scratch); ++i) {
+        scratch[i] = 0;
+    }
+}
+
+HRESULT QueryDeviceRemovedReasonFromRw(void* rw) {
+    ID3D11DeviceContext* ctx = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    HRESULT reason = S_OK;
+    if (TryGetContextFromRenderTarget(rw, &ctx, &rtv, &dsv) && ctx) {
+        ID3D11Device* dev = nullptr;
+        ctx->GetDevice(&dev);
+        if (dev) {
+            reason = dev->GetDeviceRemovedReason();
+            SafeRelease(dev);
+        }
+    }
+    SafeRelease(ctx);
+    return reason;
+}
+
 void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
     SetWaterPassActive(false);
     SetWorldWaterCaptureOpen(false);
@@ -1018,21 +1089,51 @@ void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
         RemoveContextDrawHook();
     }
     if (g_swap_hooked.load(std::memory_order_acquire)) {
-        if (rw && !IsPanelWindowAttached()) {
-            HWND rw_hwnd = nullptr;
-            if (TryGetBorrowedRtView(rw, "WINDOW", reinterpret_cast<void**>(&rw_hwnd)) && rw_hwnd) {
-                if (AttachPanelWindow(rw_hwnd) && g_log) {
-                    g_log("[RouteB][Panel] Subclassed RenderWindow HWND=%p (F8 opens config panel).",
-                          rw_hwnd);
-                }
+        HWND rw_hwnd = nullptr;
+        if (rw) {
+            (void)TryGetBorrowedRtView(rw, "WINDOW", reinterpret_cast<void**>(&rw_hwnd));
+        }
+        if (rw_hwnd && !IsPanelWindowAttached()) {
+            if (AttachPanelWindow(rw_hwnd) && g_log) {
+                g_log("[RouteB][Panel] Subclassed RenderWindow HWND=%p (F8 opens config panel).",
+                      rw_hwnd);
             }
         }
         PollRuntimeToggleHotkeys();
-        DrawToastOverlayForRenderTarget(rw);
-        DrawPanelOverlayForRenderTarget(rw);
+        if (IsRenderWindowReadyForOverlay(rw, rw_hwnd)) {
+            DrawToastOverlayForRenderTarget(rw);
+            DrawPanelOverlayForRenderTarget(rw);
+        }
     }
     if (g_orig_swap_buffers) {
-        g_orig_swap_buffers(rw, wait_for_vsync);
+        static std::atomic<uint32_t> s_consecutive_swap_errors{0};
+        ScrubDownstreamStackForSwapBuffers();
+        try {
+            g_orig_swap_buffers(rw, wait_for_vsync);
+            s_consecutive_swap_errors.store(0, std::memory_order_relaxed);
+        } catch (const std::exception& ex) {
+            const uint32_t fail_cnt = s_consecutive_swap_errors.fetch_add(1, std::memory_order_relaxed) + 1;
+            const HRESULT removed = QueryDeviceRemovedReasonFromRw(rw);
+            if (g_log) {
+                g_log("[RouteC][SwapBuffers] Exception on swapBuffers (fail#%u, deviceRemoved=0x%08X): %s",
+                      fail_cnt, static_cast<unsigned>(removed), ex.what());
+            }
+            // Swallow transient windowed-fullscreen switch Present errors while GPU device is healthy;
+            // rethrow immediately on real GPU hang/TDR or persistent failure.
+            if (FAILED(removed) || fail_cnt >= 8U) {
+                throw;
+            }
+        } catch (...) {
+            const uint32_t fail_cnt = s_consecutive_swap_errors.fetch_add(1, std::memory_order_relaxed) + 1;
+            const HRESULT removed = QueryDeviceRemovedReasonFromRw(rw);
+            if (g_log) {
+                g_log("[RouteC][SwapBuffers] Unknown exception on swapBuffers (fail#%u, deviceRemoved=0x%08X)",
+                      fail_cnt, static_cast<unsigned>(removed));
+            }
+            if (FAILED(removed) || fail_cnt >= 8U) {
+                throw;
+            }
+        }
     }
 }
 
@@ -1112,7 +1213,9 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
     const bool aerial_on = g_p2_aerial_vignette_enabled.load(std::memory_order_relaxed);
     const bool ssr_on = g_p2_ssr_enabled.load(std::memory_order_relaxed);
     const int lut_preset = g_p2_lut_preset.load(std::memory_order_relaxed);
-    const bool need_depth_pipeline = (dbg_mode >= 0) || sp_on || aerial_on || ssr_on || (lut_preset > 0);
+    const bool ink_on = g_ink_preset.load(std::memory_order_relaxed) > 0;
+    const bool smaa_on = GetSmaaMode() > 0;
+    const bool need_depth_pipeline = (dbg_mode >= 0) || sp_on || aerial_on || ssr_on || (lut_preset > 0) || ink_on || smaa_on;
     const bool need_filter_fallback = ((GetP2FilterPreset() > 0) || aerial_on) && !WasP2PostShaderSeenRecently();
     if ((!survey_on && !need_depth_pipeline && !need_filter_fallback) || g_scene_depth >= kMaxSceneStack || !sm || !vp) {
         const bool prev_ready = g_world_depth_ready_for_particles.exchange(false, std::memory_order_acq_rel);
@@ -1467,6 +1570,7 @@ void OnScenePassObserved(
 
 bool InstallRenderPipeline(void* ogre_main_base, PostLogFn logger) {
     g_log = logger;
+    SetWeatherLogger(logger);
     EnsureEngineWeatherTimeFuncs();
     if (g_hooked.load(std::memory_order_relaxed)) {
         return true;
@@ -1746,6 +1850,38 @@ void SetLutStrengthPct(int pct) {
 
 int GetLutStrengthPct() {
     return (std::clamp)(g_p2_lut_strength_pct.load(std::memory_order_relaxed), 0, 200);
+}
+
+void SetInkPreset(int preset) {
+    g_ink_preset.store((std::clamp)(preset, 0, 4), std::memory_order_relaxed);
+}
+
+int GetInkPreset() {
+    return (std::clamp)(g_ink_preset.load(std::memory_order_relaxed), 0, 4);
+}
+
+void SetInkTintMode(int mode) {
+    g_ink_tint_mode.store((std::clamp)(mode, 0, 3), std::memory_order_relaxed);
+}
+
+int GetInkTintMode() {
+    return (std::clamp)(g_ink_tint_mode.load(std::memory_order_relaxed), 0, 3);
+}
+
+void SetInkSilhouettePct(int pct) {
+    g_ink_silhouette_pct.store((std::clamp)(pct, 0, 100), std::memory_order_relaxed);
+}
+
+int GetInkSilhouettePct() {
+    return (std::clamp)(g_ink_silhouette_pct.load(std::memory_order_relaxed), 0, 100);
+}
+
+void SetInkWeightPct(int pct) {
+    g_ink_weight_pct.store((std::clamp)(pct, 50, 200), std::memory_order_relaxed);
+}
+
+int GetInkWeightPct() {
+    return (std::clamp)(g_ink_weight_pct.load(std::memory_order_relaxed), 50, 200);
 }
 
 

@@ -174,10 +174,79 @@ void PopulateDynamicAoAerialParams(const AoRenderRequest& req, CbAoParams& cb) {
         cb.inv_view_row0[0] = 1.0f;
         cb.inv_view_row2[2] = 1.0f;
     }
+
+    const bool ink_active = !req.is_menu && req.ink_preset > 0 && req.ink_silhouette_pct > 0;
+    if (ink_active) {
+        cb.ink_params0[0] = static_cast<float>((std::clamp)(req.ink_silhouette_pct, 0, 100)) * 0.01f;
+        cb.ink_params0[1] = static_cast<float>((std::clamp)(req.ink_weight_pct, 50, 200)) * 0.01f;
+        cb.ink_params0[2] = 0.0f;
+        cb.ink_params0[3] = 0.0f;
+
+        float ink_r = 0.03f;
+        float ink_g = 0.03f;
+        float ink_b = 0.04f;
+        if (req.ink_tint_mode == 1) {
+            // Warm Sepia: rich visible chestnut/burnt-sienna illustration ink
+            ink_r = 0.36f;
+            ink_g = 0.15f;
+            ink_b = 0.06f;
+        } else if (req.ink_tint_mode == 2) {
+            // Cool Indigo: rich visible deep sapphire-indigo ink
+            ink_r = 0.07f;
+            ink_g = 0.18f;
+            ink_b = 0.40f;
+        } else if (req.ink_tint_mode == 3) {
+            // Comic Charcoal: crisp near-black comic line
+            ink_r = 0.03f;
+            ink_g = 0.03f;
+            ink_b = 0.04f;
+        } else {
+            // Adaptive Map Hue: extract biome fog chroma with strong visible tint
+            const bool has_map_fog =
+                (req.map_fog_mode != 0 &&
+                 std::isfinite(req.map_fog_rgb[0]) &&
+                 std::isfinite(req.map_fog_rgb[1]) &&
+                 std::isfinite(req.map_fog_rgb[2]));
+            const float sr = has_map_fog ? (std::clamp)(req.map_fog_rgb[0], 0.0f, 1.0f) : haze_rgb[0];
+            const float sg = has_map_fog ? (std::clamp)(req.map_fog_rgb[1], 0.0f, 1.0f) : haze_rgb[1];
+            const float sb = has_map_fog ? (std::clamp)(req.map_fog_rgb[2], 0.0f, 1.0f) : haze_rgb[2];
+            const float smax = (std::max)(sr, (std::max)(sg, sb));
+            if (smax > 0.02f) {
+                float nr = sr / smax;
+                float ng = sg / smax;
+                float nb = sb / smax;
+                const float nmean = (nr + ng + nb) / 3.0f;
+                nr = (std::clamp)(nmean + (nr - nmean) * 1.85f, 0.0f, 1.0f);
+                ng = (std::clamp)(nmean + (ng - nmean) * 1.85f, 0.0f, 1.0f);
+                nb = (std::clamp)(nmean + (nb - nmean) * 1.85f, 0.0f, 1.0f);
+                ink_r = 0.05f + nr * 0.30f;
+                ink_g = 0.05f + ng * 0.28f;
+                ink_b = 0.06f + nb * 0.34f;
+            } else {
+                ink_r = 0.14f;
+                ink_g = 0.18f;
+                ink_b = 0.26f;
+            }
+        }
+        cb.ink_params1[0] = ink_r;
+        cb.ink_params1[1] = ink_g;
+        cb.ink_params1[2] = ink_b;
+        cb.ink_params1[3] = 0.0f;
+    } else {
+        cb.ink_params0[0] = 0.0f;
+        cb.ink_params0[1] = 1.0f;
+        cb.ink_params0[2] = 0.0f;
+        cb.ink_params0[3] = 0.0f;
+        cb.ink_params1[0] = 0.03f;
+        cb.ink_params1[1] = 0.03f;
+        cb.ink_params1[2] = 0.04f;
+        cb.ink_params1[3] = 0.0f;
+    }
 }
 bool ExecuteAoPass(const AoRenderRequest& req, PostLogFn logger) {
     const bool has_atmos = req.aerial_enabled;
-    const bool need_depth = req.ao_enabled || req.capture_particle_depth || has_atmos || req.ssr_enabled;
+    const bool has_ink = !req.is_menu && (req.ink_preset > 0) && (req.ink_silhouette_pct > 0);
+    const bool need_depth = req.ao_enabled || req.capture_particle_depth || has_atmos || has_ink || req.ssr_enabled;
     if (!req.ctx || !req.proj_4x4 || req.vp_width <= 0 || req.vp_height <= 0 || !need_depth) {
         return false;
     }
@@ -240,7 +309,7 @@ bool ExecuteAoPass(const AoRenderRequest& req, PostLogFn logger) {
     const DepthVariantShaders* ds = &g_st.shaders_single;
     int min_x = 0, min_y = 0, max_x = 0, max_y = 0;
     const AoTuneConfig& cfg = GetAoTuneConfig(logger);
-    BenchSlot* bench_slot = (req.ao_enabled || req.aerial_enabled) ? BeginBenchSlot(dev, req.ctx, cfg) : nullptr;
+    BenchSlot* bench_slot = (req.ao_enabled || req.aerial_enabled || has_ink) ? BeginBenchSlot(dev, req.ctx, cfg) : nullptr;
     ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
 
     if (need_depth) {
@@ -505,9 +574,9 @@ bool ExecuteAoPass(const AoRenderRequest& req, PostLogFn logger) {
                 RecordTimestamp(req.ctx, bench_slot, 4);
             }
 
-            // Pass 4 (Full-Res Joint-Bilateral Upsample): single-pass Dual-Source AO+Atmos or RGB-only AO Composite
+            // Pass 4 (Full-Res Joint-Bilateral Upsample): single-pass Dual-Source AO+Ink+Atmos or RGB-only AO Composite
             const bool use_dual_composite =
-                (req.debug_mode == 0) && has_atmos && ds->ps_comp_dual && g_st.blend_dual_ao;
+                (req.debug_mode == 0) && (has_atmos || has_ink) && ds->ps_comp_dual && g_st.blend_dual_ao;
             req.ctx->PSSetShaderResources(0, 2, null_srvs);
             req.ctx->RSSetViewports(1, &ao_vp);
             req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
@@ -520,22 +589,32 @@ bool ExecuteAoPass(const AoRenderRequest& req, PostLogFn logger) {
             req.ctx->PSSetShaderResources(0, 2, srvs_p4);
             req.ctx->Draw(3, 0);
         }
-    } else if (has_atmos && bench_slot) {
+    } else if ((has_atmos || has_ink) && bench_slot) {
         RecordTimestamp(req.ctx, bench_slot, 2);
         RecordTimestamp(req.ctx, bench_slot, 3);
         RecordTimestamp(req.ctx, bench_slot, 4);
     }
 
     const bool ran_dual_composite =
-        req.ao_enabled && (req.debug_mode == 0) && has_atmos && ds->ps_comp_dual && g_st.blend_dual_ao;
-    if (need_depth && has_atmos && req.debug_mode == 0 && !ran_dual_composite && ds->ps_aerial && g_st.blend_toast_alpha) {
-        req.ctx->RSSetViewports(1, &ao_vp);
-        req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
-        req.ctx->OMSetBlendState(g_st.blend_toast_alpha, nullptr, 0xFFFFFFFFU);
-        req.ctx->PSSetShader(ds->ps_aerial, nullptr, 0);
-        ID3D11ShaderResourceView* srvs_aerial[2] = {g_st.depth_copy_srv, nullptr};
-        req.ctx->PSSetShaderResources(0, 2, srvs_aerial);
-        req.ctx->Draw(3, 0);
+        req.ao_enabled && (req.debug_mode == 0) && (has_atmos || has_ink) && ds->ps_comp_dual && g_st.blend_dual_ao;
+    if (need_depth && (has_atmos || has_ink) && req.debug_mode == 0 && !ran_dual_composite) {
+        if (has_ink && ds->ps_ink_aerial && g_st.blend_dual_ao) {
+            req.ctx->RSSetViewports(1, &ao_vp);
+            req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
+            req.ctx->OMSetBlendState(g_st.blend_dual_ao, nullptr, 0xFFFFFFFFU);
+            req.ctx->PSSetShader(ds->ps_ink_aerial, nullptr, 0);
+            ID3D11ShaderResourceView* srvs_ink[2] = {g_st.depth_copy_srv, nullptr};
+            req.ctx->PSSetShaderResources(0, 2, srvs_ink);
+            req.ctx->Draw(3, 0);
+        } else if (has_atmos && ds->ps_aerial && g_st.blend_toast_alpha) {
+            req.ctx->RSSetViewports(1, &ao_vp);
+            req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
+            req.ctx->OMSetBlendState(g_st.blend_toast_alpha, nullptr, 0xFFFFFFFFU);
+            req.ctx->PSSetShader(ds->ps_aerial, nullptr, 0);
+            ID3D11ShaderResourceView* srvs_aerial[2] = {g_st.depth_copy_srv, nullptr};
+            req.ctx->PSSetShaderResources(0, 2, srvs_aerial);
+            req.ctx->Draw(3, 0);
+        }
     }
 
     if (bench_slot) {
@@ -544,7 +623,7 @@ bool ExecuteAoPass(const AoRenderRequest& req, PostLogFn logger) {
     }
 
     if (!req.ao_enabled) {
-        return g_st.particle_depth_valid || has_atmos || g_st.post_world_depth_valid;
+        return g_st.particle_depth_valid || has_atmos || has_ink || g_st.post_world_depth_valid;
     }
 
     g_inject_ok.fetch_add(1, std::memory_order_relaxed);

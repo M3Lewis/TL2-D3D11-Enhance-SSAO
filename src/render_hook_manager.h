@@ -48,6 +48,15 @@ int GetSsrStrengthPct();
 void SetLutStrengthPct(int pct);
 int GetLutStrengthPct();
 
+void SetInkPreset(int preset);
+int GetInkPreset();
+void SetInkTintMode(int mode);
+int GetInkTintMode();
+void SetInkSilhouettePct(int pct);
+int GetInkSilhouettePct();
+void SetInkWeightPct(int pct);
+int GetInkWeightPct();
+
 bool IsWorldDepthReadyForParticles();
 void TriggerToastForTest();
 

@@ -2,8 +2,11 @@
 
 #include <cstdint>
 
+#include "d3d11_post_types.h"
+
 namespace routeb {
 
+void SetWeatherLogger(PostLogFn logger);
 void EnsureEngineWeatherTimeFuncs();
 
 void SetWeatherRainEnabled(bool enabled);

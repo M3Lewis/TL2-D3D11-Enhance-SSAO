@@ -17,6 +17,8 @@ cbuffer CbAoParams : register(b0)
     float4 gViewUpAndWater;  // xyz=worldUpVs, w=waterHint
     float4 gInvViewRow0;     // xyz=worldXBasisVs, w=worldXOffset
     float4 gInvViewRow2;     // xyz=worldZBasisVs, w=worldZOffset
+    float4 gInkParams0;      // x=silhouetteStr, y=weightScale, zw=unused
+    float4 gInkParams1;      // rgb=inkTrueColor, a=unused
 };
 
 #if MSAA_DEPTH
@@ -437,17 +439,129 @@ struct AoDualOut
     float4 destFactor : SV_Target1;
 };
 
+void EvaluateInkAxis(
+    float zA,
+    float zB,
+    float rawC,
+    float ndcToMeters,
+    float silLo,
+    float silHi,
+    inout float silMax,
+    inout float bothFarCount)
+{
+    float diffA = zA - rawC;
+    float diffB = zB - rawC;
+    // Why NOT linear depth 2nd-diff: raw NDC depth (affine in 1/d) is strictly linear on any 3D sloped plane,
+    // so 0.5*(diffA + diffB) == 0 on flat ground/walls of arbitrary tilt with zero false slope contours.
+    float rMeters = (0.5f * (diffA + diffB)) * ndcToMeters;
+
+    float minSideMeters = min(diffA, diffB) * ndcToMeters;
+    bothFarCount += step(silLo, minSideMeters);
+
+    silMax = max(silMax, smoothstep(silLo, silHi, rMeters));
+}
+
+void ComputeStylizedInk(int2 pix, float rawC, out float inkAlpha, out float3 inkColor)
+{
+    inkAlpha = 0.0f;
+    inkColor = gInkParams1.rgb;
+
+    float silStr = gInkParams0.x;
+    if (silStr <= 1e-4f || rawC >= 0.99998f)
+    {
+        return;
+    }
+
+    float dC = max(RawToLinearDist(rawC), 0.25f);
+    float distFade = 1.0f - smoothstep(32.0f, 52.0f, dC);
+    if (distFade <= 1e-3f)
+    {
+        return;
+    }
+
+    float weightScale = clamp(gInkParams0.y, 0.5f, 2.0f);
+    float sensScale = clamp(1.0f / weightScale, 0.55f, 1.65f);
+    float invP23 = 1.0f / max(abs(gProjZAndFade.y), 1e-5f);
+    float ndcToMeters = dC * dC * invP23;
+
+    // Physical meter jump floor rejects TL2 modular terrain tile seams (2..8 cm)
+    float silLo = max(0.11f, 0.0055f * dC) * sensScale;
+    float silHi = silLo * 2.6f;
+
+    float zL  = LoadRawDepth(pix + int2(-1,  0));
+    float zR  = LoadRawDepth(pix + int2( 1,  0));
+    float zU  = LoadRawDepth(pix + int2( 0, -1));
+    float zD  = LoadRawDepth(pix + int2( 0,  1));
+    float zUL = LoadRawDepth(pix + int2(-1, -1));
+    float zDR = LoadRawDepth(pix + int2( 1,  1));
+    float zUR = LoadRawDepth(pix + int2( 1, -1));
+    float zDL = LoadRawDepth(pix + int2(-1,  1));
+
+    float silMax = 0.0f;
+    float bothFarCount = 0.0f;
+
+    EvaluateInkAxis(zL,  zR,  rawC, ndcToMeters, silLo, silHi, silMax, bothFarCount);
+    EvaluateInkAxis(zU,  zD,  rawC, ndcToMeters, silLo, silHi, silMax, bothFarCount);
+    EvaluateInkAxis(zUL, zDR, rawC, ndcToMeters, silLo, silHi, silMax, bothFarCount);
+    EvaluateInkAxis(zUR, zDL, rawC, ndcToMeters, silLo, silHi, silMax, bothFarCount);
+
+    // Suppress isolated 1px alpha-cutout leaf specks (bothFarCount >= 2..4) while preserving solid edges & corners (0..1)
+    float thinReject = 1.0f - smoothstep(1.2f, 3.0f, bothFarCount) * 0.80f;
+    float silMask = silMax * thinReject;
+
+    // Near-range comic brush reinforcement when stroke weight > 118%
+    if (weightScale > 1.18f && dC < 28.0f)
+    {
+        float boldW = smoothstep(1.18f, 1.85f, weightScale) * (1.0f - smoothstep(15.0f, 28.0f, dC));
+        float zL2 = LoadRawDepth(pix + int2(-2,  0));
+        float zR2 = LoadRawDepth(pix + int2( 2,  0));
+        float zU2 = LoadRawDepth(pix + int2( 0, -2));
+        float zD2 = LoadRawDepth(pix + int2( 0,  2));
+        float rH2 = (0.5f * (zL2 + zR2) - rawC) * ndcToMeters;
+        float rV2 = (0.5f * (zU2 + zD2) - rawC) * ndcToMeters;
+        float sil2 = max(smoothstep(silLo * 1.15f, silHi * 1.15f, rH2),
+                         smoothstep(silLo * 1.15f, silHi * 1.15f, rV2));
+        silMask = max(silMask, sil2 * boldW * 0.65f * thinReject);
+    }
+
+    // Why NOT pure multiply ink: multiplying dark rim pixels by dark colored ink crushes RGB to <20/255
+    // (visually indistinguishable black) and kills complementary hues (e.g., red hood * blue ink = black).
+    // True alpha blend via Dual-Source (SV_Target0 = inkColor*alpha, SV_Target1 = 1-alpha) preserves ink hue cleanly.
+    inkAlpha = saturate(silMask * silStr * 0.95f * distFade);
+}
+
 AoDualOut PS_AoCompositeDual(VsOut input)
 {
     int2 pix = clamp(int2(input.pos.xy), gVpClamp.xy, gVpClamp.zw);
     float rawC = LoadRawDepth(pix);
     float3 aoRgb = ComputeAoCompositeRgb(pix, rawC);
+    float inkAlpha;
+    float3 inkColor;
+    ComputeStylizedInk(pix, rawC, inkAlpha, inkColor);
     float3 hazeRgb;
     float hazeA;
     ComputeAerialPerspective(pix, rawC, hazeRgb, hazeA);
     AoDualOut o;
-    o.hazePremul = float4(hazeRgb * hazeA, 0.0f);
-    o.destFactor = float4(aoRgb * (1.0f - hazeA), 1.0f);
+    float invHaze = 1.0f - hazeA;
+    o.hazePremul = float4(inkColor * (inkAlpha * invHaze) + hazeRgb * hazeA, 0.0f);
+    o.destFactor = float4(aoRgb * ((1.0f - inkAlpha) * invHaze), 1.0f);
+    return o;
+}
+
+AoDualOut PS_InkAerialDual(VsOut input)
+{
+    int2 pix = clamp(int2(input.pos.xy), gVpClamp.xy, gVpClamp.zw);
+    float rawC = LoadRawDepth(pix);
+    float inkAlpha;
+    float3 inkColor;
+    ComputeStylizedInk(pix, rawC, inkAlpha, inkColor);
+    float3 hazeRgb;
+    float hazeA;
+    ComputeAerialPerspective(pix, rawC, hazeRgb, hazeA);
+    AoDualOut o;
+    float invHaze = 1.0f - hazeA;
+    o.hazePremul = float4(inkColor * (inkAlpha * invHaze) + hazeRgb * hazeA, 0.0f);
+    o.destFactor = float4(float3(1.0f, 1.0f, 1.0f) * ((1.0f - inkAlpha) * invHaze), 1.0f);
     return o;
 }
 

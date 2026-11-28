@@ -131,6 +131,7 @@ void ReleaseDepthVariantShaders(DepthVariantShaders& s) {
     SafeRelease(s.ps_ssr_resolve);
     SafeRelease(s.ps_ssr);
     SafeRelease(s.ps_aerial);
+    SafeRelease(s.ps_ink_aerial);
     SafeRelease(s.ps_comp_dual);
     SafeRelease(s.ps_composite);
     SafeRelease(s.ps_blur_v);
@@ -347,6 +348,7 @@ bool CreateDepthVariantShaders(
         CompileAndCreatePixelShader(dev, compile_fn, "PS_BlurV", ps_profile, defines, &out.ps_blur_v, logger) &&
         CompileAndCreatePixelShader(dev, compile_fn, "PS_AoComposite", ps_profile, defines, &out.ps_composite, logger) &&
         CompileAndCreatePixelShader(dev, compile_fn, "PS_AoCompositeDual", ps_profile, defines, &out.ps_comp_dual, logger) &&
+        CompileAndCreatePixelShader(dev, compile_fn, "PS_InkAerialDual", ps_profile, defines, &out.ps_ink_aerial, logger) &&
         CompileAndCreatePixelShader(dev, compile_fn, "PS_AerialPerspective", ps_profile, defines, &out.ps_aerial, logger) &&
         CompileAndCreatePixelShader(dev, compile_fn, "PS_WetFloorSsr", ps_profile, defines, &out.ps_ssr, logger) &&
         CompileAndCreatePixelShader(dev, compile_fn, "PS_SsrSpatialResolve", ps_profile, defines, &out.ps_ssr_resolve, logger);
@@ -367,7 +369,7 @@ bool EnsurePipelineObjects(ID3D11Device* dev, RouteCD3DLogFn logger) {
         return false;
     }
     if (g_st.vs_fullscreen && g_st.shaders_single.ps_ao_raw && g_st.shaders_single.ps_composite &&
-        g_st.shaders_single.ps_comp_dual && g_st.shaders_single.ps_aerial && g_st.shaders_single.ps_ssr &&
+        g_st.shaders_single.ps_comp_dual && g_st.shaders_single.ps_ink_aerial && g_st.shaders_single.ps_aerial && g_st.shaders_single.ps_ssr &&
         g_st.shaders_single.ps_ssr_resolve &&
         g_st.ps_lut_grade && g_st.cb_bloom_lut &&
         g_st.ps_toast && g_st.cb_toast && g_st.blend_toast_alpha &&
@@ -1869,6 +1871,8 @@ bool VerifyPostShadersCompile(PostLogFn logger) {
         {"PS_AoComposite", "ps_4_1", macro_msaa},
         {"PS_AoCompositeDual", "ps_4_0", macro_single},
         {"PS_AoCompositeDual", "ps_4_1", macro_msaa},
+        {"PS_InkAerialDual", "ps_4_0", macro_single},
+        {"PS_InkAerialDual", "ps_4_1", macro_msaa},
         {"PS_AerialPerspective", "ps_4_0", macro_single},
         {"PS_AerialPerspective", "ps_4_1", macro_msaa},
         {"PS_WetFloorSsr", "ps_4_0", macro_single},

@@ -1,0 +1,47 @@
+==================== 中文更新说明 (2026-11-29) ====================
+
+【1. 新增：手绘实体轮廓描边 (Stylized Silhouette Ink)】
+- 新增基于射影二阶深度的实体剪影描边，采用 Dual-Source 真 Alpha 混合显色，保留墨水色相不发黑，零特效与 HUD 污染，关闭 SSAO 也可独立运行。
+- 提供 4 档风格预设（关闭 / 精致细线 / 手绘标准 / 美漫粗墨）、4 种真显色墨水（自适应色 / 暖褐墨 / 冷靛墨 / 暗炭墨），以及独立的「轮廓强度」与「笔触粗细」实时滑块。
+
+【2. 新增：3D 曲率干刷提边、微凹槽压暗与几何高光抗闪烁】
+- 零额外贴图采样的世界空间 3D 曲率提边：为建筑石柱、铠甲折角与武器棱线刷出立体倒角高光，自动保护圆润模型与肤色防泛白。
+- 双源微凹槽阴影压暗：联合 3D 凹角与贴图暗缝，强化甲片接缝与石砖立体感，配独立「凸棱提亮」与「凹槽压暗」滑块。
+- 能量守恒几何高光抗闪烁 (Specular AA)：有效抑制远景金属、武器与栅栏的高频闪烁。
+
+【3. F8 实时画质面板重构与单个预设清空】
+- 面板瘦身为紧凑双页 (600×632)，彻底移除冗余说明卡片与开发术语，720p 及以上分辨率均无裁切。
+- 全部预设前置第 1 页顶部：按 F8 第一眼即可一键切换 3 套内置预设（全开高清 / 暗黑地牢 / 纯原版）及 10 个自定义预设槽位，下方紧跟 9 项核心画质开关与滑块。
+- 新增单个自定义预设清空 [×]：可独立清除任意槽位并自动清理 INI 对应键值，不会重置当前生效画面。
+- 第 2 页集中整合风格滤镜、3D LUT、SMAA 1x、手绘描边、3D 曲率提边、雨天湿地与 24 小时昼夜时间（昼夜时间整行支持滚轮微调与右键恢复自然）。
+
+【4. 底层稳定性与渲染缺陷修复】
+- 根治 AMD / 覆盖层斜白线隐患：移除 ID3D11DeviceContext 虚表替换，改为 _render 内联绘制补丁捕获水面深度。
+- 1~4 幕主菜单 100% 精准隔离：通过拦截 Ogre::Log 在首帧前识别全部主菜单（含第 4 幕），彻底杜绝主菜单白斜边与误触发后处理。
+- 修复启动与切全屏偶发崩溃：规避原版 swapBuffers 未初始化栈位缺陷，切屏过渡帧安全跳过覆盖层。
+- 修复着色器与天气问题：修复 RimLit 共享着色器零视图向量 NaN 刷黑；自然昼夜同步防抖，切换预设或湿地开关不再强行重开原生天气粒子（消除斜穿雨丝拉伸）。
+- SMAA 与缓存加固：SMAA 合成保护 Alpha 通道并校验深度尺寸/MSAA；DXBC 字节码缓存升级至 v2 自动失效旧缓存。
+
+==================== English Change Notes (2026-11-29) ====================
+
+[1. New: Stylized Silhouette Ink]
+- Added projective 2nd-order depth contour outline with dual-source true-color alpha blending — preserves ink hue without muddying dark edges, zero UI/particle bleed, and works independently even with SSAO disabled.
+- Includes 4 presets (Off / Fine Ink / Hand-Drawn / Comic Bold), 4 ink tints (Adaptive / Warm Sepia / Cool Indigo / Charcoal), and independent Outline Strength & Stroke Weight sliders.
+
+[2. New: 3D Curvature Dry-Brush Bevel, Crevice Darkening & Specular AA]
+- Zero-fetch world-space 3D curvature highlights sharpen stone pillars, armor bevels, and weapon edges while protecting smooth surfaces and skin from washing out.
+- Dual-source concave crevice darkening adds depth to armor seams and stonework, controlled by dedicated Bevel Highlight & Crevice Darkening sliders.
+- Energy-preserving Geometric Specular AA suppresses distant metal, weapon, and fence shimmering.
+
+[3. F8 Panel Overhaul & Single Custom Preset Clear]
+- Redesigned into a compact 600×632 2-tab layout with all redundant guide cards and developer jargon removed (fits 720p+ cleanly).
+- Presets Moved to Top of Page 1: Built-in presets (Full HD+ / Dark Dungeon / Vanilla) and all 10 custom slots are immediately accessible on Tab 1 above the 9 core render toggles.
+- New Single-Slot Clear [×]: Clear any individual custom preset slot cleanly (persisted to INI) without altering active visual settings.
+- Tab 2 consolidates Style Filters, 3D LUT, SMAA 1x, Stylized Ink, 3D Curvature Edge, Rain Wetness, and 24h Time-of-Day controls (full-row wheel adjust & right-click reset).
+
+[4. Stability & Rendering Fixes]
+- Eliminated AMD / Overlay Diagonal Artifacts: Replaced ID3D11DeviceContext vtable patching with inline _render draw hooks for water depth capture.
+- 100% Act 1–4 Main Menu Isolation: Intercepts Ogre::Log before frame 0 to isolate all main menu scenes (including Act 4) from post-processing passes.
+- Fixed Intermittent Startup / Fullscreen-Switch Crashes: Scrubs downstream stack before native swapBuffers to work around an uninitialized HRESULT bug, and skips overlay draws during resize transitions.
+- Shader & Weather Fixes: Fixed RimLit zero-View NaN blackouts; debounced auto time-of-day sync and stopped toggling native weather particles on preset/wetness changes (eliminating stretched rain streaks).
+- SMAA & Cache Hardening: Enforced RGB-only WriteMask and depth/MSAA checks in SMAA; bumped DXBC cache to v2 to cleanly invalidate stale bytecode.

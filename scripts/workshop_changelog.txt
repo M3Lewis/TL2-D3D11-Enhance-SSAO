@@ -17,7 +17,7 @@
 
 【4. 底层稳定性、Windows 7 兼容与渲染缺陷修复】
 - 修复 Windows 7 下安装器报错（无法定位入口点 CopyFile2）：安装器彻底改用纯 Win32 文件 API（CopyFileW / CreateDirectoryW），锁定 VS 2022 Win7 子系统并内置 PE 导入表门禁；补充 GDI+ 多语言字体回退，解决俄语/非中文 Win7 界面文字缺失。
-- 安装器窗口标题与可执行文件名自动同步构建日期（如 TL2_DX11_Enhance_SSAO_Setup_20261129.exe），便于核对最新版本。
+- 安装器窗口标题自动同步构建日期（如 v1.27 (2026.11.29)），同时保持工坊固定文件名 TL2_DX11_Enhance_SSAO_Setup.exe 以便原地覆盖更新。
 - 根治 AMD / 覆盖层斜白线隐患：移除 ID3D11DeviceContext 虚表替换，改为 _render 内联绘制补丁捕获水面深度。
 - 1~4 幕主菜单 100% 精准隔离：通过拦截 Ogre::Log 在首帧前识别全部主菜单（含第 4 幕），彻底杜绝主菜单白斜边与误触发后处理。
 - 修复启动与切全屏偶发崩溃：规避原版 swapBuffers 未初始化栈位缺陷，切屏过渡帧安全跳过覆盖层。
@@ -43,7 +43,7 @@
 
 [4. Stability, Windows 7 Compatibility & Rendering Fixes]
 - Fixed Windows 7 Installer Crash (Missing CopyFile2 Entry Point): Replaced std::filesystem with pure Win32 APIs (CopyFileW / CreateDirectoryW), pinned VS 2022 Win7 subsystem with an automated PE import gate, and added GDI+ font fallbacks for non-Chinese/Russian Windows 7 systems.
-- Auto-Dated Installer Title & Filename: Installer window title and filename now automatically carry the build date (e.g., TL2_DX11_Enhance_SSAO_Setup_20261129.exe) for easy version checks.
+- Auto-Dated Installer Title: Installer window title and banner automatically show the build date (e.g., v1.27 (2026.11.29)), while keeping the fixed Workshop filename TL2_DX11_Enhance_SSAO_Setup.exe for clean in-place updates.
 - Eliminated AMD / Overlay Diagonal Artifacts: Replaced ID3D11DeviceContext vtable patching with inline _render draw hooks for water depth capture.
 - 100% Act 1–4 Main Menu Isolation: Intercepts Ogre::Log before frame 0 to isolate all main menu scenes (including Act 4) from post-processing passes.
 - Fixed Intermittent Startup / Fullscreen-Switch Crashes: Scrubs downstream stack before native swapBuffers to work around an uninitialized HRESULT bug, and skips overlay draws during resize transitions.

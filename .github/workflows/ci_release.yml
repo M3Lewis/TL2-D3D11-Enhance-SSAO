@@ -46,12 +46,13 @@ jobs:
         run: |
           .\build_installer.ps1
 
-      - name: Calculate SHA256 Checksums
+      - name: Stage Dated Release Installer & Calculate SHA256 Checksums
         shell: powershell
         run: |
-          $setupExe = Get-ChildItem .\bin\TL2_DX11_Enhance_SSAO_Setup_*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $setupExe) { throw "Missing built setup executable in .\bin" }
-          $hashes = Get-FileHash .\bin\Plugin_TL2_DX11_Enhance_SSAO.dll, $setupExe -Algorithm SHA256
+          $buildDate = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "China Standard Time").ToString("yyyyMMdd")
+          $datedSetup = ".\bin\TL2_DX11_Enhance_SSAO_Setup_$buildDate.exe"
+          Copy-Item -LiteralPath .\bin\TL2_DX11_Enhance_SSAO_Setup.exe -Destination $datedSetup -Force
+          $hashes = Get-FileHash .\bin\Plugin_TL2_DX11_Enhance_SSAO.dll, $datedSetup -Algorithm SHA256
           $hashes | Format-Table -AutoSize | Out-String | Set-Content -Encoding utf8 .\bin\SHA256SUMS.txt
           Get-Content .\bin\SHA256SUMS.txt
 

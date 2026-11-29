@@ -3,7 +3,6 @@
 # Use UTC+8 (China Standard Time) so local builds and GitHub Actions produce identical date stamps.
 $BuildNow = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "China Standard Time")
 $BuildDateDot = $BuildNow.ToString("yyyy.MM.dd")
-$BuildDateFile = $BuildNow.ToString("yyyyMMdd")
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $OutDir = Join-Path $RootDir "bin"
@@ -150,7 +149,7 @@ $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
 
 $ResPath = Join-Path $ObjDir "installer_payload.res"
 $InstallerCpp = Join-Path $RootDir "installer\installer_main.cpp"
-$SetupExe = Join-Path $OutDir "TL2_DX11_Enhance_SSAO_Setup_$BuildDateFile.exe"
+$SetupExe = Join-Path $OutDir "TL2_DX11_Enhance_SSAO_Setup.exe"
 
 Push-Location $RootDir
 try {

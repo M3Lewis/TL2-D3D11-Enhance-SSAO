@@ -6,10 +6,10 @@
 面向 2026 64 位 Direct3D 11 版《火炬之光2》的纯原生 C++ 引擎级画质增强插件，无需 ReShade / ENB 外部注入，内置 SSAO、接触阴影（SSCS）、水面反射（SSR）、SMAA 1x 抗锯齿、手绘实体描边、3D 曲率干刷提边、3D LUT 电影调色、雨天湿地/昼夜控制，以及全新精简的 [b][F8][/b] 实时控制面板。
 
 [h2]安装方式与兼容性[/h2]
-订阅本 MOD 后，请先[b]启动一次游戏[/b]，独立安装程序将自动释放至（文件名含最新日期后缀）：
-[code]<我的文档>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/code]
+订阅本 MOD 后，请先[b]启动一次游戏[/b]，独立安装程序将自动释放至：
+[code]<我的文档>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe[/code]
 
-运行日期最新的 [b][u]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/u][/b] 即可[b]一键校验、安装、更新或无损还原[/b]。因 Steam 创意工坊限制直接分发可执行文件，本 MOD 通过订阅包在首次进游戏时安全释放安装器至上述文档目录。
+运行 [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] 即可[b]一键校验、安装、更新或无损还原[/b]。因 Steam 创意工坊限制直接分发可执行文件，本 MOD 通过订阅包在首次进游戏时安全释放安装器至上述文档目录。
 
 [list]
 [*][b]版本与系统兼容性：[/b]适用于 Windows 7 SP1 / 10 / 11 上的 2026 x64 D3D11 版《火炬之光2》（全面支持 Steam [b]public_beta[/b] 及最新 64 位版本，支持动态符号解析与特征码回退，抗小版本更新）。
@@ -63,6 +63,6 @@ programs\hlsl4\skinning.hlsl, Fxaa_ps.hlsl, BrightBloom2_ps20.hlsl, Bloom2_ps20.
 [/list]
 
 [quote][b]随时 100% 逐字节还原未修改原版：[/b]
-重新运行 [u]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/u] 点击[b]「卸载并还原原版」[/b]，或在命令行执行：
-[code]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe --uninstall "<游戏目录>"[/code]
+重新运行 [u]TL2_DX11_Enhance_SSAO_Setup.exe[/u] 点击[b]「卸载并还原原版」[/b]，或在命令行执行：
+[code]TL2_DX11_Enhance_SSAO_Setup.exe --uninstall "<游戏目录>"[/code]
 即可彻底移除插件与新增文件，并从备份目录原样恢复全部原始游戏文件。[/quote]

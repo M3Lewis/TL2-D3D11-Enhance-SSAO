@@ -44,7 +44,7 @@
    - Built-in `Hob Vibrant` (high-saturation magical fantasy) and `Dark Film` (cinematic low-saturation).
    - Place any Adobe 3D `.cube` file named `TL2_CustomLUT.cube` in the game root directory to load external LUTs.
 10. **Lossless Backup & 1-Click Restore (100% 无损安全备份与原版还原)**:
-   - Standalone bilingual installer `TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe` (Windows 7 SP1 / 10 / 11 compatible) automatically backs up vanilla shaders and configs to `TL2_DX11_Enhance_Backup\`.
+   - Standalone bilingual installer `TL2_DX11_Enhance_SSAO_Setup.exe` (Windows 7 SP1 / 10 / 11 compatible, dated title bar) automatically backs up vanilla shaders and configs to `TL2_DX11_Enhance_Backup\`.
    - Click "Uninstall & Restore Vanilla" anytime to restore the game to 100% byte-for-byte vanilla state.
 
 ---
@@ -54,19 +54,19 @@
 ### 1. Steam Workshop Subscription / 创意工坊订阅安装
 After subscribing to this MOD, please **launch the game once first**. The installer will be extracted to:
 ```
-<My Documents>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe
+<My Documents>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe
 ```
 
-Run the latest **`TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe`** to **verify, install, or perform a one-click rollback**. Because Steam Workshop restricts direct `.exe` distribution, this MOD uses a dedicated subscription package to extract the installer into the above `Documents\My Games` directory.
+Run **`TL2_DX11_Enhance_SSAO_Setup.exe`** to **verify, install, or perform a one-click rollback**. Because Steam Workshop restricts direct `.exe` distribution, this MOD uses a dedicated subscription package to extract the installer into the above `Documents\My Games` directory.
 
 > **中文说明**：  
 > 订阅本 MOD 后，请**先启动一次游戏**。安装程序将被自动解压释放至：  
-> `<我的文档>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe`  
-> 运行日期最新的安装器即可进行**环境验证、一键安装部署或一键无损还原**。由于 Steam 创意工坊限制直接分发 `.exe` 可执行文件，本 MOD 通过订阅包机制将安装器释放至上述文档目录。
+> `<我的文档>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe`  
+> 运行该安装器即可进行**环境验证、一键安装部署或一键无损还原**。由于 Steam 创意工坊限制直接分发 `.exe` 可执行文件，本 MOD 通过订阅包机制将安装器释放至上述文档目录。
 
 ### 2. Standalone / GitHub Manual Installation / 独立手动安装
-If you downloaded the release package or compiled from source:
-1. Run **`TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe`**.
+If you downloaded the release package (`TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe`) or compiled from source (`bin\TL2_DX11_Enhance_SSAO_Setup.exe`):
+1. Run **`TL2_DX11_Enhance_SSAO_Setup*.exe`**.
 2. Click **Install / Update Enhancement (安装/更新增强)**.
 3. The installer auto-detects your Torchlight II directory, creates a full backup, and deploys the plugin with one click.
 
@@ -102,7 +102,7 @@ tl2_d3d11_route_b/
 ├── scripts/                           # Build validation, environment check and helper scripts
 ├── tests/                             # Verification test suites (Phase 1/2/3, Route C, Shaders)
 ├── build.ps1                          # Builds Plugin_TL2_DX11_Enhance_SSAO.dll via MSVC cl.exe
-└── build_installer.ps1                # Compiles TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe with fxc & Win7 PE gatekeepers
+└── build_installer.ps1                # Compiles TL2_DX11_Enhance_SSAO_Setup.exe with fxc & Win7 PE gatekeepers
 ```
 
 ---
@@ -120,7 +120,7 @@ Prerequisites: Windows 10/11 x64, Visual Studio 2022 (MSVC v143) with C++ Deskto
 ### 2. Build Standalone Installer
 ```powershell
 .\build_installer.ps1
-# Output: bin\TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe
+# Output: bin\TL2_DX11_Enhance_SSAO_Setup.exe
 ```
 
 ---

@@ -16,15 +16,173 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
 
-namespace fs = std::filesystem;
-
 namespace {
+
+std::wstring NormalizePathSlashes(std::wstring path) {
+    std::wstring out;
+    out.reserve(path.size());
+    for (size_t i = 0; i < path.size(); ++i) {
+        const wchar_t ch = (path[i] == L'/') ? L'\\' : path[i];
+        // Collapse duplicate separators while preserving a leading UNC "\\" prefix.
+        if (ch == L'\\' && !out.empty() && out.back() == L'\\' && !(out.size() == 1 && i == 1)) {
+            continue;
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
+std::wstring JoinPath(const std::wstring& base, const std::wstring& rel) {
+    const std::wstring norm_rel = NormalizePathSlashes(rel);
+    if (base.empty()) {
+        return norm_rel;
+    }
+    if (norm_rel.empty()) {
+        return NormalizePathSlashes(base);
+    }
+    if ((norm_rel.size() >= 2 && norm_rel[1] == L':') ||
+        (norm_rel.size() >= 2 && norm_rel[0] == L'\\' && norm_rel[1] == L'\\')) {
+        return norm_rel;
+    }
+    std::wstring lhs = NormalizePathSlashes(base);
+    while (lhs.size() > 1 && lhs.back() == L'\\') {
+        if (lhs.size() == 3 && lhs[1] == L':') {
+            break;
+        }
+        lhs.pop_back();
+    }
+    size_t rhs_start = 0;
+    while (rhs_start < norm_rel.size() && norm_rel[rhs_start] == L'\\') {
+        ++rhs_start;
+    }
+    if (!lhs.empty() && lhs.back() == L'\\') {
+        return lhs + norm_rel.substr(rhs_start);
+    }
+    return lhs + L'\\' + norm_rel.substr(rhs_start);
+}
+
+std::wstring PathFilename(const std::wstring& path) {
+    std::wstring s = NormalizePathSlashes(path);
+    while (s.size() > 1 && s.back() == L'\\') {
+        s.pop_back();
+    }
+    const size_t pos = s.find_last_of(L'\\');
+    return (pos == std::wstring::npos) ? s : s.substr(pos + 1);
+}
+
+std::wstring PathParent(const std::wstring& path) {
+    std::wstring s = NormalizePathSlashes(path);
+    while (s.size() > 1 && s.back() == L'\\') {
+        if (s.size() == 3 && s[1] == L':') {
+            break;
+        }
+        s.pop_back();
+    }
+    const size_t pos = s.find_last_of(L'\\');
+    if (pos == std::wstring::npos) {
+        return {};
+    }
+    if (pos == 2 && s.size() >= 2 && s[1] == L':') {
+        return s.substr(0, 3);
+    }
+    if (pos == 0) {
+        return L"\\";
+    }
+    return s.substr(0, pos);
+}
+
+bool PathExistsW(const std::wstring& path) {
+    if (path.empty()) {
+        return false;
+    }
+    return ::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+bool IsDirectoryW(const std::wstring& path) {
+    if (path.empty()) {
+        return false;
+    }
+    const DWORD attr = ::GetFileAttributesW(path.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+bool EnsureDirectoriesW(const std::wstring& dir) {
+    std::wstring norm = NormalizePathSlashes(dir);
+    while (norm.size() > 1 && norm.back() == L'\\') {
+        if (norm.size() == 3 && norm[1] == L':') {
+            break;
+        }
+        norm.pop_back();
+    }
+    if (norm.empty()) {
+        return true;
+    }
+    if (IsDirectoryW(norm)) {
+        return true;
+    }
+    if (PathExistsW(norm)) {
+        return false;
+    }
+
+    size_t start = 0;
+    if (norm.size() >= 2 && norm[0] == L'\\' && norm[1] == L'\\') {
+        // Skip \\server\share prefix
+        const size_t server_end = norm.find(L'\\', 2);
+        if (server_end == std::wstring::npos) {
+            return false;
+        }
+        const size_t share_end = norm.find(L'\\', server_end + 1);
+        if (share_end == std::wstring::npos) {
+            return IsDirectoryW(norm);
+        }
+        start = share_end + 1;
+    } else if (norm.size() >= 2 && norm[1] == L':') {
+        start = (norm.size() >= 3 && norm[2] == L'\\') ? 3 : 2;
+    } else if (!norm.empty() && norm[0] == L'\\') {
+        start = 1;
+    }
+
+    for (size_t i = start; i <= norm.size(); ++i) {
+        if (i < norm.size() && norm[i] != L'\\') {
+            continue;
+        }
+        if (i == start) {
+            continue;
+        }
+        const std::wstring sub = norm.substr(0, i);
+        if (IsDirectoryW(sub)) {
+            continue;
+        }
+        if (::CreateDirectoryW(sub.c_str(), nullptr) == FALSE) {
+            const DWORD err = ::GetLastError();
+            if (err != ERROR_ALREADY_EXISTS || !IsDirectoryW(sub)) {
+                return false;
+            }
+        }
+    }
+    return IsDirectoryW(norm);
+}
+
+// Why NOT: do not simplify to std::filesystem::copy_file — MSVC 14.50+ STL
+// statically imports Win8+ KERNEL32!CopyFile2, breaking Windows 7.
+bool CopyFileWin7W(const std::wstring& src, const std::wstring& dst, bool overwrite, DWORD* out_err = nullptr) {
+    if (::CopyFileW(src.c_str(), dst.c_str(), overwrite ? FALSE : TRUE) != FALSE) {
+        if (out_err) {
+            *out_err = ERROR_SUCCESS;
+        }
+        return true;
+    }
+    if (out_err) {
+        *out_err = ::GetLastError();
+    }
+    return false;
+}
 
 struct PayloadEntry {
     int resource_id;
@@ -41,12 +199,16 @@ constexpr const wchar_t* kRequiredPeModules[] = {
     L"OgreGUIRenderer.dll",
 };
 
+#ifndef TL2_SETUP_BUILD_DATE_W
+#define TL2_SETUP_BUILD_DATE_W L"2026.11.29"
+#endif
+
 constexpr wchar_t kAppVersion[] = L"v1.27";
-constexpr wchar_t kAppBuildDate[] = L"2026.11.21";
-constexpr wchar_t kWindowTitleZh[] = L"火炬之光 2 D3D11 画质增强 & SSAO 安装器 v1.27 (2026.11.21)";
-constexpr wchar_t kWindowTitleEn[] = L"Torchlight II D3D11 Graphics & SSAO Setup v1.27 (2026.11.21)";
-constexpr wchar_t kHeaderTitleZh[] = L"D3D11 画质增强 & SSAO 安装器 v1.27 (2026.11.21)";
-constexpr wchar_t kHeaderTitleEn[] = L"D3D11 Graphics & SSAO Setup v1.27 (2026.11.21)";
+constexpr wchar_t kAppBuildDate[] = TL2_SETUP_BUILD_DATE_W;
+constexpr wchar_t kWindowTitleZh[] = L"火炬之光 2 D3D11 画质增强 & SSAO 安装器 v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
+constexpr wchar_t kWindowTitleEn[] = L"Torchlight II D3D11 Graphics & SSAO Setup v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
+constexpr wchar_t kHeaderTitleZh[] = L"D3D11 画质增强 & SSAO 安装器 v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
+constexpr wchar_t kHeaderTitleEn[] = L"D3D11 Graphics & SSAO Setup v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
 
 constexpr wchar_t kBackupDirName[] = L"TL2_DX11_Enhance_Backup";
 constexpr wchar_t kGithubUrl[] = L"https://github.com/M3Lewis";
@@ -181,13 +343,13 @@ struct BiText {
     std::wstring en;
 };
 
-bool ReadPeSignature(const fs::path& file_path, uint32_t* out_timestamp, uint32_t* out_image_size, BiText* err_msg) {
-    const std::wstring fname = file_path.filename().wstring();
-    std::ifstream ifs(file_path, std::ios::binary);
+bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uint32_t* out_image_size, BiText* err_msg) {
+    const std::wstring fname = PathFilename(file_path);
+    std::ifstream ifs(file_path.c_str(), std::ios::binary);
     if (!ifs) {
         if (err_msg) {
-            *err_msg = {L"无法打开文件: " + file_path.wstring(),
-                        L"Failed to open file: " + file_path.wstring()};
+            *err_msg = {L"无法打开文件: " + file_path,
+                        L"Failed to open file: " + file_path};
         }
         return false;
     }
@@ -266,27 +428,26 @@ void AppendVersionUpgradeHint(Logger& log) {
         L"          In Steam: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch.");
 }
 
-bool ValidateGameDirectory(const fs::path& game_dir, Logger& log, bool* out_version_mismatch = nullptr) {
+bool ValidateGameDirectory(const std::wstring& game_dir, Logger& log, bool* out_version_mismatch = nullptr) {
     if (out_version_mismatch) {
         *out_version_mismatch = false;
     }
-    std::error_code ec;
-    if (game_dir.empty() || !fs::exists(game_dir, ec) || !fs::is_directory(game_dir, ec)) {
-        log.AppendBi(L"[错误] 所选目录不存在: " + game_dir.wstring(),
-                     L"[Error] Selected directory does not exist: " + game_dir.wstring());
+    if (game_dir.empty() || !IsDirectoryW(game_dir)) {
+        log.AppendBi(L"[错误] 所选目录不存在: " + game_dir,
+                     L"[Error] Selected directory does not exist: " + game_dir);
         return false;
     }
 
-    const fs::path exe_path = game_dir / L"Torchlight2.exe";
-    if (!fs::exists(exe_path, ec)) {
+    const std::wstring exe_path = JoinPath(game_dir, L"Torchlight2.exe");
+    if (!PathExistsW(exe_path)) {
         log.AppendBi(L"[错误] 未找到 Torchlight2.exe，请选择《火炬之光 2》游戏根目录。",
                      L"[Error] Torchlight2.exe not found. Please select the Torchlight II root directory.");
         return false;
     }
 
     for (const wchar_t* mod_name : kRequiredPeModules) {
-        const fs::path mod_path = game_dir / mod_name;
-        if (!fs::exists(mod_path, ec)) {
+        const std::wstring mod_path = JoinPath(game_dir, mod_name);
+        if (!PathExistsW(mod_path)) {
             log.AppendBi(
                 std::wstring(L"[错误] 缺少 64 位 D3D11 引擎文件 ") + mod_name +
                     L"（请确认游戏为 64 位 x64 D3D11 版本，而非旧版 32 位 D3D9 客户端）。",
@@ -316,7 +477,7 @@ bool ValidateGameDirectory(const fs::path& game_dir, Logger& log, bool* out_vers
     return true;
 }
 
-bool ExtractResourceToFile(int resource_id, const fs::path& dest_path, BiText* err_msg) {
+bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiText* err_msg) {
     HRSRC res = ::FindResourceW(nullptr, MAKEINTRESOURCEW(resource_id), RT_RCDATA);
     if (!res) {
         if (err_msg) {
@@ -343,21 +504,20 @@ bool ExtractResourceToFile(int resource_id, const fs::path& dest_path, BiText* e
         return false;
     }
 
-    std::error_code ec;
-    fs::create_directories(dest_path.parent_path(), ec);
-    if (ec) {
+    const std::wstring parent_dir = PathParent(dest_path);
+    if (!parent_dir.empty() && !EnsureDirectoriesW(parent_dir)) {
         if (err_msg) {
-            *err_msg = {L"创建目标目录失败: " + dest_path.parent_path().wstring(),
-                        L"Failed to create target folder: " + dest_path.parent_path().wstring()};
+            *err_msg = {L"创建目标目录失败: " + parent_dir,
+                        L"Failed to create target folder: " + parent_dir};
         }
         return false;
     }
 
-    std::ofstream ofs(dest_path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(dest_path.c_str(), std::ios::binary | std::ios::trunc);
     if (!ofs) {
         if (err_msg) {
-            *err_msg = {L"写入文件失败（请检查目录写入权限或关闭占用程序）: " + dest_path.wstring(),
-                        L"Failed to write file (check permissions / file locks): " + dest_path.wstring()};
+            *err_msg = {L"写入文件失败（请检查目录写入权限或关闭占用程序）: " + dest_path,
+                        L"Failed to write file (check permissions / file locks): " + dest_path};
         }
         return false;
     }
@@ -365,34 +525,33 @@ bool ExtractResourceToFile(int resource_id, const fs::path& dest_path, BiText* e
     ofs.flush();
     if (!ofs) {
         if (err_msg) {
-            *err_msg = {L"磁盘写入未完成: " + dest_path.wstring(),
-                        L"Incomplete disk write: " + dest_path.wstring()};
+            *err_msg = {L"磁盘写入未完成: " + dest_path,
+                        L"Incomplete disk write: " + dest_path};
         }
         return false;
     }
     return true;
 }
 
-bool BackupFileOnce(const fs::path& game_dir, const fs::path& rel_path, Logger& log) {
-    const fs::path src = game_dir / rel_path;
-    const fs::path dst = game_dir / kBackupDirName / rel_path;
-    std::error_code ec;
-    if (!fs::exists(src, ec) || fs::exists(dst, ec)) {
+bool BackupFileOnce(const std::wstring& game_dir, const std::wstring& rel_path, Logger& log) {
+    const std::wstring src = JoinPath(game_dir, rel_path);
+    const std::wstring dst = JoinPath(JoinPath(game_dir, kBackupDirName), rel_path);
+    if (!PathExistsW(src) || PathExistsW(dst)) {
         return true;
     }
-    fs::create_directories(dst.parent_path(), ec);
-    if (ec) {
-        log.AppendBi(L"[错误] 创建备份目录失败: " + dst.parent_path().wstring(),
-                     L"[Error] Failed to create backup folder: " + dst.parent_path().wstring());
+    const std::wstring dst_parent = PathParent(dst);
+    if (!dst_parent.empty() && !EnsureDirectoriesW(dst_parent)) {
+        log.AppendBi(L"[错误] 创建备份目录失败: " + dst_parent,
+                     L"[Error] Failed to create backup folder: " + dst_parent);
         return false;
     }
-    fs::copy_file(src, dst, fs::copy_options::none, ec);
-    if (ec) {
-        log.AppendBi(L"[错误] 备份原版文件失败: " + rel_path.wstring(),
-                     L"[Error] Failed to back up vanilla file: " + rel_path.wstring());
+    DWORD copy_err = 0;
+    if (!CopyFileWin7W(src, dst, /*overwrite=*/false, &copy_err)) {
+        log.AppendBi(L"[错误] 备份原版文件失败: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, false) + L")",
+                     L"[Error] Failed to back up vanilla file: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, true) + L")");
         return false;
     }
-    const std::wstring backed_rel = (fs::path(kBackupDirName) / rel_path).wstring();
+    const std::wstring backed_rel = JoinPath(kBackupDirName, rel_path);
     log.AppendBi(L"[备份] 已保留原版文件 -> " + backed_rel,
                  L"[Backup] Saved vanilla file -> " + backed_rel);
     return true;
@@ -407,19 +566,19 @@ std::string TrimAscii(const std::string& s) {
     return s.substr(b, e - b + 1);
 }
 
-bool UpdatePluginConfigFile(const fs::path& cfg_path, Logger& log) {
+bool UpdatePluginConfigFile(const std::wstring& cfg_path, Logger& log) {
     std::vector<std::string> out_lines;
     bool has_plugin_folder = false;
     bool has_d3d11 = false;
     bool has_octree = false;
     bool has_enhance = false;
+    const std::wstring cfg_name = PathFilename(cfg_path);
 
-    std::error_code ec;
-    if (fs::exists(cfg_path, ec)) {
-        std::ifstream ifs(cfg_path, std::ios::binary);
+    if (PathExistsW(cfg_path)) {
+        std::ifstream ifs(cfg_path.c_str(), std::ios::binary);
         if (!ifs) {
-            log.AppendBi(L"[错误] 无法读取配置文件: " + cfg_path.filename().wstring(),
-                         L"[Error] Failed to read config file: " + cfg_path.filename().wstring());
+            log.AppendBi(L"[错误] 无法读取配置文件: " + cfg_name,
+                         L"[Error] Failed to read config file: " + cfg_name);
             return false;
         }
         std::string line;
@@ -488,10 +647,10 @@ bool UpdatePluginConfigFile(const fs::path& cfg_path, Logger& log) {
         out_lines.push_back("Plugin=Plugin_TL2_DX11_Enhance_SSAO");
     }
 
-    std::ofstream ofs(cfg_path, std::ios::binary | std::ios::trunc);
+    std::ofstream ofs(cfg_path.c_str(), std::ios::binary | std::ios::trunc);
     if (!ofs) {
-        log.AppendBi(L"[错误] 写入配置文件失败: " + cfg_path.filename().wstring(),
-                     L"[Error] Failed to write config file: " + cfg_path.filename().wstring());
+        log.AppendBi(L"[错误] 写入配置文件失败: " + cfg_name,
+                     L"[Error] Failed to write config file: " + cfg_name);
         return false;
     }
     for (const auto& l : out_lines) {
@@ -499,16 +658,16 @@ bool UpdatePluginConfigFile(const fs::path& cfg_path, Logger& log) {
     }
     ofs.flush();
     if (!ofs) {
-        log.AppendBi(L"[错误] 配置文件保存失败: " + cfg_path.filename().wstring(),
-                     L"[Error] Failed to save config file: " + cfg_path.filename().wstring());
+        log.AppendBi(L"[错误] 配置文件保存失败: " + cfg_name,
+                     L"[Error] Failed to save config file: " + cfg_name);
         return false;
     }
-    log.AppendBi(L"[配置] 已更新 " + cfg_path.filename().wstring() + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)",
-                 L"[Config] Updated " + cfg_path.filename().wstring() + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)");
+    log.AppendBi(L"[配置] 已更新 " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)",
+                 L"[Config] Updated " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)");
     return true;
 }
 
-bool PerformInstall(const fs::path& game_dir, Logger& log, bool* out_version_mismatch = nullptr) {
+bool PerformInstall(const std::wstring& game_dir, Logger& log, bool* out_version_mismatch = nullptr) {
     if (out_version_mismatch) {
         *out_version_mismatch = false;
     }
@@ -528,10 +687,9 @@ bool PerformInstall(const fs::path& game_dir, Logger& log, bool* out_version_mis
     }
 
     // Rename legacy Plugin_TL2_RouteB.dll if present.
-    std::error_code ec;
-    const fs::path legacy_dll = game_dir / L"Plugin_TL2_RouteB.dll";
-    if (fs::exists(legacy_dll, ec)) {
-        const fs::path legacy_bak = game_dir / L"Plugin_TL2_RouteB.dll.bak";
+    const std::wstring legacy_dll = JoinPath(game_dir, L"Plugin_TL2_RouteB.dll");
+    if (PathExistsW(legacy_dll)) {
+        const std::wstring legacy_bak = JoinPath(game_dir, L"Plugin_TL2_RouteB.dll.bak");
         if (::MoveFileExW(legacy_dll.c_str(), legacy_bak.c_str(), MOVEFILE_REPLACE_EXISTING)) {
             log.AppendBi(L"[清理] 已将旧版 Plugin_TL2_RouteB.dll 备份重命名为 .bak",
                          L"[Cleanup] Renamed legacy Plugin_TL2_RouteB.dll to .bak");
@@ -539,25 +697,26 @@ bool PerformInstall(const fs::path& game_dir, Logger& log, bool* out_version_mis
     }
 
     for (const auto& item : kPayloadEntries) {
-        const fs::path rel(item.rel_dest_path);
+        const std::wstring rel = NormalizePathSlashes(item.rel_dest_path);
         if (item.is_vanilla_overwrite) {
             if (!BackupFileOnce(game_dir, rel, log)) {
                 return false;
             }
         }
         BiText err_msg;
-        if (!ExtractResourceToFile(item.resource_id, game_dir / rel, &err_msg)) {
+        if (!ExtractResourceToFile(item.resource_id, JoinPath(game_dir, rel), &err_msg)) {
             log.AppendBi(L"[错误] " + err_msg.zh, L"[Error] " + err_msg.en);
             return false;
         }
-        log.AppendBi(L"[安装] " + rel.wstring(), L"[Install] " + rel.wstring());
+        log.AppendBi(L"[安装] " + rel, L"[Install] " + rel);
     }
 
-    if (!UpdatePluginConfigFile(game_dir / L"Plugins.cfg", log)) {
+    if (!UpdatePluginConfigFile(JoinPath(game_dir, L"Plugins.cfg"), log)) {
         return false;
     }
-    if (fs::exists(game_dir / L"Plugins_D3D11.cfg", ec)) {
-        if (!UpdatePluginConfigFile(game_dir / L"Plugins_D3D11.cfg", log)) {
+    const std::wstring d3d11_cfg = JoinPath(game_dir, L"Plugins_D3D11.cfg");
+    if (PathExistsW(d3d11_cfg)) {
+        if (!UpdatePluginConfigFile(d3d11_cfg, log)) {
             return false;
         }
     }
@@ -573,39 +732,40 @@ bool PerformInstall(const fs::path& game_dir, Logger& log, bool* out_version_mis
     return true;
 }
 
-bool RestoreFromBackup(const fs::path& game_dir, const fs::path& rel_path, Logger& log) {
-    const fs::path bak = game_dir / kBackupDirName / rel_path;
-    const fs::path dst = game_dir / rel_path;
-    std::error_code ec;
-    if (!fs::exists(bak, ec)) {
+bool RestoreFromBackup(const std::wstring& game_dir, const std::wstring& rel_path, Logger& log) {
+    const std::wstring bak = JoinPath(JoinPath(game_dir, kBackupDirName), rel_path);
+    const std::wstring dst = JoinPath(game_dir, rel_path);
+    if (!PathExistsW(bak)) {
         return true;
     }
-    fs::create_directories(dst.parent_path(), ec);
-    fs::copy_file(bak, dst, fs::copy_options::overwrite_existing, ec);
-    if (ec) {
-        log.AppendBi(L"[错误] 恢复备份失败: " + rel_path.wstring(),
-                     L"[Error] Failed to restore backup: " + rel_path.wstring());
+    const std::wstring dst_parent = PathParent(dst);
+    if (!dst_parent.empty()) {
+        EnsureDirectoriesW(dst_parent);
+    }
+    DWORD copy_err = 0;
+    if (!CopyFileWin7W(bak, dst, /*overwrite=*/true, &copy_err)) {
+        log.AppendBi(L"[错误] 恢复备份失败: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, false) + L")",
+                     L"[Error] Failed to restore backup: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, true) + L")");
         return false;
     }
-    log.AppendBi(L"[恢复] " + rel_path.wstring(), L"[Restore] " + rel_path.wstring());
+    log.AppendBi(L"[恢复] " + rel_path, L"[Restore] " + rel_path);
     return true;
 }
 
-bool PerformUninstall(const fs::path& game_dir, Logger& log) {
+bool PerformUninstall(const std::wstring& game_dir, Logger& log) {
     if (IsProcessRunningByName(L"Torchlight2.exe")) {
         log.AppendBi(L"[错误] 检测到 Torchlight2.exe 正在运行，请先退出游戏再卸载。",
                      L"[Error] Torchlight2.exe is currently running. Please exit the game first.");
         return false;
     }
-    std::error_code ec;
-    if (game_dir.empty() || !fs::exists(game_dir / L"Torchlight2.exe", ec)) {
+    if (game_dir.empty() || !PathExistsW(JoinPath(game_dir, L"Torchlight2.exe"))) {
         log.AppendBi(L"[错误] 所选目录中未找到 Torchlight2.exe。",
                      L"[Error] Torchlight2.exe not found in the selected directory.");
         return false;
     }
 
-    const fs::path backup_root = game_dir / kBackupDirName;
-    if (!fs::exists(backup_root, ec)) {
+    const std::wstring backup_root = JoinPath(game_dir, kBackupDirName);
+    if (!PathExistsW(backup_root)) {
         log.AppendBi(
             L"[提示] 未找到备份目录 TL2_DX11_Enhance_Backup，将仅移除插件新增文件（不会修改缺失备份的配置）。",
             L"[Notice] Backup folder TL2_DX11_Enhance_Backup not found; only added files will be removed.");
@@ -616,20 +776,20 @@ bool PerformUninstall(const fs::path& game_dir, Logger& log) {
     ok &= RestoreFromBackup(game_dir, L"Plugins_D3D11.cfg", log);
 
     for (const auto& item : kPayloadEntries) {
-        const fs::path rel(item.rel_dest_path);
+        const std::wstring rel = NormalizePathSlashes(item.rel_dest_path);
         if (item.is_vanilla_overwrite) {
             ok &= RestoreFromBackup(game_dir, rel, log);
         } else {
-            const fs::path dst = game_dir / rel;
-            if (fs::exists(dst, ec)) {
+            const std::wstring dst = JoinPath(game_dir, rel);
+            if (PathExistsW(dst)) {
                 if (!::DeleteFileW(dst.c_str())) {
                     const DWORD err = ::GetLastError();
                     log.AppendBi(
-                        L"[错误] 移除文件失败: " + rel.wstring() + L" (" + FormatWin32ErrorPair(err, false) + L")",
-                        L"[Error] Failed to remove file: " + rel.wstring() + L" (" + FormatWin32ErrorPair(err, true) + L")");
+                        L"[错误] 移除文件失败: " + rel + L" (" + FormatWin32ErrorPair(err, false) + L")",
+                        L"[Error] Failed to remove file: " + rel + L" (" + FormatWin32ErrorPair(err, true) + L")");
                     ok = false;
                 } else {
-                    log.AppendBi(L"[移除] " + rel.wstring(), L"[Remove] " + rel.wstring());
+                    log.AppendBi(L"[移除] " + rel, L"[Remove] " + rel);
                 }
             }
         }
@@ -689,12 +849,12 @@ std::wstring UnescapeVdfPath(const std::string& raw) {
 }
 
 std::wstring DetectTorchlight2Directory() {
-    std::vector<fs::path> candidates;
+    std::vector<std::wstring> candidates;
 
     const std::wstring reg_app = ReadRegString(
         HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 200710", L"InstallLocation");
     if (!reg_app.empty()) {
-        candidates.emplace_back(reg_app);
+        candidates.push_back(NormalizePathSlashes(reg_app));
     }
 
     std::wstring steam_path = ReadRegString(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath");
@@ -702,9 +862,9 @@ std::wstring DetectTorchlight2Directory() {
         steam_path = ReadRegString(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath");
     }
     if (!steam_path.empty()) {
-        fs::path steam_root(steam_path);
-        candidates.push_back(steam_root / L"steamapps" / L"common" / L"Torchlight II");
-        std::ifstream vdf(steam_root / L"steamapps" / L"libraryfolders.vdf", std::ios::binary);
+        const std::wstring steam_root = NormalizePathSlashes(steam_path);
+        candidates.push_back(JoinPath(steam_root, L"steamapps\\common\\Torchlight II"));
+        std::ifstream vdf(JoinPath(steam_root, L"steamapps\\libraryfolders.vdf").c_str(), std::ios::binary);
         std::string line;
         while (std::getline(vdf, line)) {
             const size_t key_pos = line.find("\"path\"");
@@ -714,24 +874,23 @@ std::wstring DetectTorchlight2Directory() {
             const size_t q1 = line.find('"', key_pos + 6);
             const size_t q2 = (q1 != std::string::npos) ? line.find('"', q1 + 1) : std::string::npos;
             if (q1 != std::string::npos && q2 != std::string::npos && q2 > q1 + 1) {
-                const fs::path lib_root(UnescapeVdfPath(line.substr(q1 + 1, q2 - q1 - 1)));
-                candidates.push_back(lib_root / L"steamapps" / L"common" / L"Torchlight II");
-                candidates.push_back(lib_root / L"steamapps" / L"Common" / L"Torchlight II");
+                const std::wstring lib_root = NormalizePathSlashes(UnescapeVdfPath(line.substr(q1 + 1, q2 - q1 - 1)));
+                candidates.push_back(JoinPath(lib_root, L"steamapps\\common\\Torchlight II"));
+                candidates.push_back(JoinPath(lib_root, L"steamapps\\Common\\Torchlight II"));
             }
         }
     }
 
     const wchar_t* fallback_drives[] = {L"C", L"D", L"E", L"F", L"G", L"H"};
     for (const wchar_t* drv : fallback_drives) {
-        candidates.push_back(fs::path(std::wstring(drv) + L":\\Steam\\steamapps\\common\\Torchlight II"));
-        candidates.push_back(fs::path(std::wstring(drv) + L":\\SteamLibrary\\steamapps\\common\\Torchlight II"));
-        candidates.push_back(fs::path(std::wstring(drv) + L":\\Games\\Torchlight II"));
+        candidates.push_back(std::wstring(drv) + L":\\Steam\\steamapps\\common\\Torchlight II");
+        candidates.push_back(std::wstring(drv) + L":\\SteamLibrary\\steamapps\\common\\Torchlight II");
+        candidates.push_back(std::wstring(drv) + L":\\Games\\Torchlight II");
     }
 
-    std::error_code ec;
     for (const auto& c : candidates) {
-        if (fs::exists(c / L"Torchlight2.exe", ec)) {
-            return c.wstring();
+        if (PathExistsW(JoinPath(c, L"Torchlight2.exe"))) {
+            return NormalizePathSlashes(c);
         }
     }
     return {};
@@ -863,6 +1022,39 @@ void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, floa
     path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
     path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
     path.CloseFigure();
+}
+
+// Why NOT: do not hardcode L"Microsoft YaHei UI" — Windows 7 lacks that font,
+// and GDI+ FontFamily does not auto-fallback when missing (causing blank text on Win7).
+const wchar_t* PickAvailableFontFaceName(bool english) {
+    static constexpr const wchar_t* kZhFonts[] = {
+        L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun", L"Segoe UI", L"Arial", nullptr};
+    static constexpr const wchar_t* kEnFonts[] = {
+        L"Segoe UI", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Tahoma", L"Arial", nullptr};
+    const wchar_t* const* candidates = english ? kEnFonts : kZhFonts;
+    for (size_t i = 0; candidates[i] != nullptr; ++i) {
+        Gdiplus::FontFamily probe(candidates[i]);
+        if (probe.GetLastStatus() == Gdiplus::Ok && probe.IsAvailable()) {
+            return candidates[i];
+        }
+    }
+    return L"Arial";
+}
+
+std::unique_ptr<Gdiplus::FontFamily> MakeUiFontFamily() {
+    const wchar_t* face = PickAvailableFontFaceName(g_ui.english);
+    auto ff = std::make_unique<Gdiplus::FontFamily>(face);
+    if (ff->GetLastStatus() == Gdiplus::Ok && ff->IsAvailable()) {
+        return ff;
+    }
+    const Gdiplus::FontFamily* generic = Gdiplus::FontFamily::GenericSansSerif();
+    if (generic) {
+        std::unique_ptr<Gdiplus::FontFamily> cloned(generic->Clone());
+        if (cloned && cloned->GetLastStatus() == Gdiplus::Ok) {
+            return cloned;
+        }
+    }
+    return ff;
 }
 
 void DrawTextWithShadow(
@@ -1013,7 +1205,8 @@ void BuildBackdropBitmap(HWND hwnd) {
         }
 
         // Header right: Title & complete 2-line subtitle (auto-fit font so title never clips before [中]/[EN])
-        Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
+        auto ff_owner = MakeUiFontFamily();
+        const Gdiplus::FontFamily* ff = ff_owner.get();
         const wchar_t* main_title_text = T(kHeaderTitleZh, kHeaderTitleEn);
         const Gdiplus::RectF title_rect(Sf(220), Sf(22), Sf(414), Sf(28));
         float chosen_title_px = 19.0f;
@@ -1021,7 +1214,7 @@ void BuildBackdropBitmap(HWND hwnd) {
             Gdiplus::StringFormat measure_fmt(Gdiplus::StringFormat::GenericTypographic());
             measure_fmt.SetHotkeyPrefix(Gdiplus::HotkeyPrefixNone);
             for (const float cand : {19.0f, 17.5f, 16.5f, 15.5f, 14.5f, 13.5f, 12.0f}) {
-                Gdiplus::Font test_f(&ff, Sf(cand), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+                Gdiplus::Font test_f(ff, Sf(cand), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
                 Gdiplus::RectF bounds;
                 g.MeasureString(main_title_text, -1, &test_f, Gdiplus::PointF(0.0f, 0.0f), &measure_fmt, &bounds);
                 chosen_title_px = cand;
@@ -1030,11 +1223,11 @@ void BuildBackdropBitmap(HWND hwnd) {
                 }
             }
         }
-        Gdiplus::Font title_f(&ff, Sf(chosen_title_px), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::Font sub_f(&ff, Sf(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-        Gdiplus::Font chip_f(&ff, Sf(11.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-        Gdiplus::Font label_f(&ff, Sf(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-        Gdiplus::Font foot_f(&ff, Sf(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font title_f(ff, Sf(chosen_title_px), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::Font sub_f(ff, Sf(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font chip_f(ff, Sf(11.5f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+        Gdiplus::Font label_f(ff, Sf(13.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::Font foot_f(ff, Sf(11.5f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 
         Gdiplus::StringFormat fmt_left;
         fmt_left.SetAlignment(Gdiplus::StringAlignmentNear);
@@ -1180,9 +1373,9 @@ void BuildBackdropBitmap(HWND hwnd) {
 
         // Row 2: Author credit & clickable GitHub link
         {
-            Gdiplus::Font author_lbl_f(&ff, Sf(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
-            Gdiplus::Font author_name_f(&ff, Sf(12.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-            Gdiplus::Font link_f(&ff, Sf(12.0f), Gdiplus::FontStyleUnderline, Gdiplus::UnitPixel);
+            Gdiplus::Font author_lbl_f(ff, Sf(12.0f), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font author_name_f(ff, Sf(12.0f), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::Font link_f(ff, Sf(12.0f), Gdiplus::FontStyleUnderline, Gdiplus::UnitPixel);
 
             Gdiplus::StringFormat fmt_typo(Gdiplus::StringFormat::GenericTypographic());
             fmt_typo.SetFormatFlags(fmt_typo.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
@@ -1330,7 +1523,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
         wchar_t text[128]{};
         ::GetWindowTextW(dis->hwndItem, text, 128);
-        Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
+        auto ff = MakeUiFontFamily();
         const bool is_lang_btn = (dis->CtlID == kCtrlLangZhBtn || dis->CtlID == kCtrlLangEnBtn);
         const bool is_active_lang =
             (dis->CtlID == kCtrlLangZhBtn && !g_ui.english) ||
@@ -1339,7 +1532,7 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
                                ? Gdiplus::FontStyleBold
                                : Gdiplus::FontStyleRegular;
         const float pt_sz = is_lang_btn ? 12.0f : 14.0f;
-        Gdiplus::Font btn_f(&ff, Sf(pt_sz), weight, Gdiplus::UnitPixel);
+        Gdiplus::Font btn_f(ff.get(), Sf(pt_sz), weight, Gdiplus::UnitPixel);
         Gdiplus::StringFormat fmt;
         fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
         fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -1426,15 +1619,16 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             g_ui.main_wnd = hwnd;
             TryApplyDarkTitleBar(hwnd);
 
+            const wchar_t* gdi_face = PickAvailableFontFaceName(g_ui.english);
             g_ui.ui_font = ::CreateFontW(
                 -S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
             g_ui.log_font = ::CreateFontW(
                 -S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
             g_ui.btn_font = ::CreateFontW(
                 -S(14), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Microsoft YaHei UI");
+                OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
             g_ui.edit_bg_brush = ::CreateSolidBrush(RGB(11, 14, 22));
             g_ui.log_bg_brush = ::CreateSolidBrush(RGB(10, 13, 20));
 
@@ -1514,8 +1708,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             {
                 Gdiplus::Graphics g(hdc);
                 g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
-                Gdiplus::FontFamily ff(L"Microsoft YaHei UI");
-                Gdiplus::Font link_f(&ff, Sf(12.0f), Gdiplus::FontStyleUnderline, Gdiplus::UnitPixel);
+                auto ff = MakeUiFontFamily();
+                Gdiplus::Font link_f(ff.get(), Sf(12.0f), Gdiplus::FontStyleUnderline, Gdiplus::UnitPixel);
                 Gdiplus::StringFormat fmt_typo(Gdiplus::StringFormat::GenericTypographic());
                 fmt_typo.SetHotkeyPrefix(Gdiplus::HotkeyPrefixNone);
                 const Gdiplus::Color link_col = g_ui.github_hovered
@@ -1640,7 +1834,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 return 0;
             }
             if (ctrl_id == kCtrlInstallBtn) {
-                const fs::path dir = GetPathFromEdit();
+                const std::wstring dir = GetPathFromEdit();
                 bool version_mismatch = false;
                 const bool ok = PerformInstall(dir, g_gui_log, &version_mismatch);
                 const wchar_t* err_msg = version_mismatch
@@ -1716,7 +1910,7 @@ int RunCli(int argc, wchar_t** argv) {
         return 1;
     }
     const std::wstring& cmd = pos[0];
-    const fs::path game_dir = pos[1];
+    const std::wstring game_dir = pos[1];
     Logger log(true);
     if (cmd == L"--check") {
         return ValidateGameDirectory(game_dir, log) ? 0 : 2;

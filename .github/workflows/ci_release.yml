@@ -23,7 +23,9 @@ on:
 jobs:
   build:
     name: Build & Verify (Plugin & Standalone Installer)
-    runs-on: windows-latest
+    # Why NOT: do not switch back to windows-latest — windows-2025/VS 2026 (MSVC 14.50+)
+    # dropped Windows 7 support and emits Win8+/Win10+ KERNEL32 imports (e.g. CopyFile2).
+    runs-on: windows-2022
 
     steps:
       - name: Checkout Code
@@ -47,7 +49,9 @@ jobs:
       - name: Calculate SHA256 Checksums
         shell: powershell
         run: |
-          $hashes = Get-FileHash .\bin\Plugin_TL2_DX11_Enhance_SSAO.dll, .\bin\TL2_DX11_Enhance_SSAO_Setup.exe -Algorithm SHA256
+          $setupExe = Get-ChildItem .\bin\TL2_DX11_Enhance_SSAO_Setup_*.exe | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $setupExe) { throw "Missing built setup executable in .\bin" }
+          $hashes = Get-FileHash .\bin\Plugin_TL2_DX11_Enhance_SSAO.dll, $setupExe -Algorithm SHA256
           $hashes | Format-Table -AutoSize | Out-String | Set-Content -Encoding utf8 .\bin\SHA256SUMS.txt
           Get-Content .\bin\SHA256SUMS.txt
 
@@ -58,7 +62,7 @@ jobs:
           path: |
             bin/Plugin_TL2_DX11_Enhance_SSAO.dll
             bin/Plugin_TL2_DX11_Enhance_SSAO.pdb
-            bin/TL2_DX11_Enhance_SSAO_Setup.exe
+            bin/TL2_DX11_Enhance_SSAO_Setup_*.exe
             bin/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -66,7 +70,7 @@ jobs:
     name: Publish GitHub Release (User Approval Gate)
     needs: build
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release == true }}
-    runs-on: windows-latest
+    runs-on: windows-2022
     environment: release
     permissions:
       contents: write
@@ -105,7 +109,7 @@ jobs:
           prerelease: false
           generate_release_notes: true
           files: |
-            release-assets/TL2_DX11_Enhance_SSAO_Setup.exe
+            release-assets/TL2_DX11_Enhance_SSAO_Setup_*.exe
             release-assets/Plugin_TL2_DX11_Enhance_SSAO.dll
             release-assets/Plugin_TL2_DX11_Enhance_SSAO.pdb
             release-assets/SHA256SUMS.txt

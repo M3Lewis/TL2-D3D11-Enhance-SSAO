@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SrcFiles = @(
@@ -30,7 +30,13 @@ if (-not (Test-Path $vswhere)) {
     throw "vswhere.exe not found at $vswhere"
 }
 
-$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+# Why NOT: do not blindly select VS 2026+ (MSVC 14.50+) when VS 2022 (v143) is installed —
+# MSVC 14.50+ dropped Windows 7 support and emits Win8+/Win10+ KERNEL32 imports.
+$vsPath = & $vswhere -version "[17.0,18.0)" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsPath) {
+    Write-Warning "VS 2022 (v143) not found; falling back to latest Visual Studio toolchain (Windows 7 compatibility may break if MSVC >= 14.50)."
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
 if (-not $vsPath) {
     throw "Visual Studio C++ x64 toolchain not found."
 }
@@ -45,7 +51,7 @@ $OutPdb = Join-Path $OutDir "Plugin_TL2_DX11_Enhance_SSAO.pdb"
 $OutImplib = Join-Path $ObjDir "Plugin_TL2_DX11_Enhance_SSAO.lib"
 $JoinedSrc = ($SrcFiles | ForEach-Object { "`"$_`"" }) -join " "
 
-$cmdLine = "call `"$vcvars`" >nul && cl.exe /nologo /utf-8 /O2 /EHsc /std:c++20 /W4 /WX /MD /Zi /FS /Fo`"$ObjDir\\`" /Fd`"$OutPdb`" $JoinedSrc /link /INCREMENTAL:NO /DLL /OUT:`"$OutDll`" /IMPLIB:`"$OutImplib`" /DEBUG"
+$cmdLine = "call `"$vcvars`" >nul && cl.exe /nologo /utf-8 /O2 /EHsc /std:c++20 /W4 /WX /MD /D_WIN32_WINNT=0x0601 /DWINVER=0x0601 /Zi /FS /Fo`"$ObjDir\\`" /Fd`"$OutPdb`" $JoinedSrc /link /INCREMENTAL:NO /DLL /SUBSYSTEM:WINDOWS,6.01 /OUT:`"$OutDll`" /IMPLIB:`"$OutImplib`" /DEBUG"
 
 cmd.exe /c $cmdLine
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path $OutDll)) {

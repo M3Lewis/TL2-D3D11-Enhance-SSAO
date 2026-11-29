@@ -1,4 +1,9 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
+
+# Use UTC+8 (China Standard Time) so local builds and GitHub Actions produce identical date stamps.
+$BuildNow = [System.TimeZoneInfo]::ConvertTimeBySystemTimeZoneId([DateTime]::UtcNow, "China Standard Time")
+$BuildDateDot = $BuildNow.ToString("yyyy.MM.dd")
+$BuildDateFile = $BuildNow.ToString("yyyyMMdd")
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $OutDir = Join-Path $RootDir "bin"
@@ -88,6 +93,7 @@ $ManifestXml = @"
 
 $RcLines = New-Object System.Collections.Generic.List[string]
 $IncLines = New-Object System.Collections.Generic.List[string]
+$IncLines.Add("#define TL2_SETUP_BUILD_DATE_W L`"$BuildDateDot`"")
 $IncLines.Add("constexpr PayloadEntry kPayloadEntries[] = {")
 
 $RcLines.Add("1 24 `"obj\\installer_payload.manifest`"")
@@ -130,7 +136,13 @@ $IncPath = Join-Path $ObjDir "installer_payload_table.inc"
 [System.IO.File]::WriteAllLines($IncPath, $IncLines, (New-Object System.Text.UTF8Encoding($false)))
 
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-$vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+# Why NOT: do not blindly select VS 2026+ (MSVC 14.50+) when VS 2022 (v143) is installed —
+# MSVC 14.50+ dropped Windows 7 support and emits Win8+/Win10+ KERNEL32 imports such as CopyFile2.
+$vsPath = & $vswhere -version "[17.0,18.0)" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (-not $vsPath) {
+    Write-Warning "VS 2022 (v143) not found; falling back to latest Visual Studio toolchain (Windows 7 compatibility gate below will still enforce clean imports)."
+    $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+}
 if (-not $vsPath) {
     throw "Visual Studio C++ x64 toolchain not found."
 }
@@ -138,11 +150,11 @@ $vcvars = Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
 
 $ResPath = Join-Path $ObjDir "installer_payload.res"
 $InstallerCpp = Join-Path $RootDir "installer\installer_main.cpp"
-$SetupExe = Join-Path $OutDir "TL2_DX11_Enhance_SSAO_Setup.exe"
+$SetupExe = Join-Path $OutDir "TL2_DX11_Enhance_SSAO_Setup_$BuildDateFile.exe"
 
 Push-Location $RootDir
 try {
-    $cmdLine = "call `"$vcvars`" >nul && rc.exe /nologo /fo `"$ResPath`" `"$RcPath`" && cl.exe /nologo /utf-8 /O2 /EHsc /std:c++20 /W4 /WX /MT /I`"$ObjDir`" /Fo`"$ObjDir\\`" `"$InstallerCpp`" `"$ResPath`" /link /SUBSYSTEM:WINDOWS /OUT:`"$SetupExe`" user32.lib gdi32.lib gdiplus.lib shlwapi.lib comctl32.lib shell32.lib ole32.lib advapi32.lib"
+    $cmdLine = "call `"$vcvars`" >nul && rc.exe /nologo /fo `"$ResPath`" `"$RcPath`" && cl.exe /nologo /utf-8 /O2 /EHsc /std:c++20 /W4 /WX /MT /D_WIN32_WINNT=0x0601 /DWINVER=0x0601 /I`"$ObjDir`" /Fo`"$ObjDir\\`" `"$InstallerCpp`" `"$ResPath`" /link /SUBSYSTEM:WINDOWS,6.01 /OUT:`"$SetupExe`" user32.lib gdi32.lib gdiplus.lib shlwapi.lib comctl32.lib shell32.lib ole32.lib advapi32.lib"
     cmd.exe /c $cmdLine
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $SetupExe)) {
         throw "Installer build failed with exit code $LASTEXITCODE"
@@ -150,5 +162,49 @@ try {
 } finally {
     Pop-Location
 }
+
+# --- Windows 7 PE Import & Subsystem Compatibility Gate ---
+$dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC" -Recurse -Filter "dumpbin.exe" -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "Hostx64\\x64" } | Select-Object -First 1 -ExpandProperty FullName
+if (-not $dumpbin) {
+    throw "dumpbin.exe not found under $vsPath; cannot verify Windows 7 PE compatibility."
+}
+$forbiddenWin8PlusImports = @(
+    "CopyFile2",
+    "CreateFile2",
+    "GetSystemTimePreciseAsFileTime",
+    "WaitOnAddress",
+    "WakeByAddressSingle",
+    "WakeByAddressAll",
+    "GetDpiForWindow",
+    "GetDpiForSystem",
+    "SetProcessDpiAwarenessContext",
+    "DiscardVirtualMemory",
+    "PrefetchVirtualMemory",
+    "OfferVirtualMemory",
+    "ReclaimVirtualMemory",
+    "api-ms-win-core-synch-l1-2-0.dll"
+)
+foreach ($peFile in @($DllPath, $SetupExe)) {
+    $impOut = (& $dumpbin /imports $peFile | Out-String)
+    if ($LASTEXITCODE -ne 0) {
+        throw "dumpbin /imports failed for $peFile"
+    }
+    foreach ($sym in $forbiddenWin8PlusImports) {
+        if ($impOut -match "(?im)\b$([regex]::Escape($sym))\b") {
+            throw "[Win7 Compat Gate FAILED] $peFile statically imports Win8+/Win10+ symbol '$sym'!"
+        }
+    }
+    $hdrOut = (& $dumpbin /headers $peFile | Out-String)
+    if ($hdrOut -match "(\d+)\.(\d+)\s+subsystem version") {
+        $maj = [int]$Matches[1]
+        $min = [int]$Matches[2]
+        if ($maj -gt 6 -or ($maj -eq 6 -and $min -gt 1)) {
+            throw "[Win7 Compat Gate FAILED] $peFile subsystem version is $maj.$min (> 6.01 Windows 7)!"
+        }
+    } else {
+        throw "[Win7 Compat Gate FAILED] Could not parse subsystem version from $peFile"
+    }
+}
+Write-Host "[Win7 Compat Gate] Verified PE imports & subsystem (<= 6.01) for DLL and Setup.exe." -ForegroundColor Green
 
 Write-Host "[OK] Built standalone installer: $SetupExe ($((Get-Item $SetupExe).Length) bytes)" -ForegroundColor Green

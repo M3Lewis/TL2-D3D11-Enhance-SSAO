@@ -6,13 +6,13 @@
 A native 64-bit Direct3D 11 rendering plugin for modern Torchlight II (x64 D3D11) — zero ReShade/ENB overhead, complete with SSAO, contact shadows (SSCS), water/puddle SSR, SMAA 1x anti-aliasing, stylized silhouette ink, 3D curvature dry-brush beveling, 3D LUT grading, dynamic rain/time-of-day control, and a compact in-game [b][F8][/b] real-time panel.
 
 [h2]Installation & Compatibility[/h2]
-After subscribing to this mod on Steam Workshop, [b]launch the game once[/b]. The standalone installer will be extracted to:
-[code]<Documents>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe[/code]
+After subscribing to this mod on Steam Workshop, [b]launch the game once[/b]. The standalone installer (named with the build date) will be extracted to:
+[code]<Documents>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/code]
 
-Run [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] to [b]verify, install, update, or cleanly uninstall[/b] with one click. Because Steam Workshop restricts direct [u].exe[/u] distribution, this mod deploys the installer safely into your local Documents folder on first launch.
+Run the latest [b][u]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/u][/b] to [b]verify, install, update, or cleanly uninstall[/b] with one click. Because Steam Workshop restricts direct [u].exe[/u] distribution, this mod deploys the installer safely into your local Documents folder on first launch.
 
 [list]
-[*][b]Engine Compatibility:[/b] Built for 2026 x64 D3D11 Torchlight II (verified on modern 64-bit builds and Steam [b]public_beta[/b], resilient to minor engine updates via dynamic symbol & signature resolution).
+[*][b]OS & Engine Compatibility:[/b] Built for 2026 x64 D3D11 Torchlight II on Windows 7 SP1 / 10 / 11 (verified on modern 64-bit builds and Steam [b]public_beta[/b], resilient to minor engine updates via dynamic symbol & signature resolution).
 [*][b]PE Safety Guard:[/b] Automatically validates [u]OgreMain.dll[/u], [u]RenderSystem_Direct3D11.dll[/u], and [u]OgreGUIRenderer.dll[/u] and blocks incompatible legacy 32-bit D3D9 clients.
 [/list]
 
@@ -63,6 +63,6 @@ programs\hlsl4\skinning.hlsl, Fxaa_ps.hlsl, BrightBloom2_ps20.hlsl, Bloom2_ps20.
 [/list]
 
 [quote][b]Restore 100% Byte-for-Byte Vanilla Anytime:[/b]
-Run [u]TL2_DX11_Enhance_SSAO_Setup.exe[/u] and click [b]Uninstall & Restore Vanilla[/b], or execute:
-[code]TL2_DX11_Enhance_SSAO_Setup.exe --uninstall "<GameDirectory>"[/code]
+Run [u]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe[/u] and click [b]Uninstall & Restore Vanilla[/b], or execute:
+[code]TL2_DX11_Enhance_SSAO_Setup_<YYYYMMDD>.exe --uninstall "<GameDirectory>"[/code]
 All plugin files are removed and original game files are restored intact from backup.[/quote]

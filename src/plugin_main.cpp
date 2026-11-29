@@ -700,8 +700,25 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
         !(routeb::CaptureVisualConfigFromEngine() == applied)) {
         return 22;
     }
-    if (routeb::ToggleUiLanguage() != routeb::UiLanguage::ZhCn) {
+    if (routeb::ToggleUiLanguage() != routeb::UiLanguage::RuRu) {
         return 17;
+    }
+    if (!routeb::SaveVisualConfigAndPresets(ini_path)) {
+        return 23;
+    }
+    routeb::ResetConfigPanelStateForTest();
+    if (!routeb::LoadVisualConfigAndPresets(ini_path) ||
+        routeb::GetUiLanguage() != routeb::UiLanguage::RuRu) {
+        return 24;
+    }
+    if (routeb::ToggleUiLanguage() != routeb::UiLanguage::ZhCn ||
+        routeb::ToggleUiLanguage() != routeb::UiLanguage::EnUs ||
+        routeb::ToggleUiLanguage() != routeb::UiLanguage::RuRu) {
+        return 25;
+    }
+    routeb::SetUiLanguage(routeb::UiLanguage::RuRu);
+    if (routeb::GetUiLanguage() != routeb::UiLanguage::RuRu) {
+        return 26;
     }
 
     routeb::ToggleConfigPanelOpen();

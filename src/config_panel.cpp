@@ -37,9 +37,9 @@ constexpr int kPaddingX = 16;
 constexpr int kSliderZoneLeft = 394;
 constexpr int kSliderZoneRight = 584;
 constexpr int kSliderTrackLeft = 400;
-constexpr int kSliderTrackRight = 526;
-constexpr int kSliderReadoutLeft = 530;
-constexpr int kSliderReadoutRight = 580;
+constexpr int kSliderTrackRight = 520;
+constexpr int kSliderReadoutLeft = 524;
+constexpr int kSliderReadoutRight = 582;
 constexpr int kSliderMaxPct = 200;
 constexpr int kSliderTimeIndex = 100;
 
@@ -49,6 +49,7 @@ enum class HitTargetKind {
     CloseButton,
     LangZh,
     LangEn,
+    LangRu,
     TabLighting,
     TabInkPresets,
     ToggleAllOn,
@@ -145,11 +146,13 @@ struct HitZone {
     HitTargetKind kind = HitTargetKind::None;
     const wchar_t* label_zh = L"";
     const wchar_t* label_en = L"";
+    const wchar_t* label_ru = L"";
     int tab = -1;  // -1=shared chrome, 0=Presets & Core tab, 1=Style, Ink & Weather tab
 };
 
 constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC 关闭 · 滚轮微调 · 右键滑块重置";
 constexpr const wchar_t* kDefaultStatusEn = L"F8/ESC Close · Wheel Adjust · Right-Click Reset";
+constexpr const wchar_t* kDefaultStatusRu = L"F8/ESC Закрыть · Колесо: шаг · ПКМ: сброс";
 
 struct PanelRuntimeState {
     std::mutex mutex;
@@ -177,6 +180,7 @@ struct PanelRuntimeState {
     std::wstring ini_path;
     std::wstring status_zh = kDefaultStatusZh;
     std::wstring status_en = kDefaultStatusEn;
+    std::wstring status_ru = kDefaultStatusRu;
 
     HWND hwnd = nullptr;
     bool swallow_esc_keyup = false;
@@ -185,31 +189,59 @@ struct PanelRuntimeState {
     HDC mem_dc = nullptr;
     HBITMAP dib_bitmap = nullptr;
     HGDIOBJ prev_bitmap = nullptr;
+    UiLanguage font_lang = UiLanguage::ZhCn;
+    bool fonts_ready = false;
     HFONT font_title = nullptr;
     HFONT font_section = nullptr;
     HFONT font_body = nullptr;
     HFONT font_small = nullptr;
+    HFONT font_cjk_section = nullptr;
+    HFONT font_cjk_small = nullptr;
     uint32_t* dib_pixels = nullptr;
 };
 
 PanelRuntimeState g_panel;
 std::atomic<bool> g_wndproc_attached{false};
 
-bool IsEnglishLocked() {
-    return g_panel.language == UiLanguage::EnUs;
-}
-
-const wchar_t* PickLang(const wchar_t* zh, const wchar_t* en) {
-    return IsEnglishLocked() ? en : zh;
+const wchar_t* PickLang(const wchar_t* zh, const wchar_t* en, const wchar_t* ru) {
+    switch (g_panel.language) {
+        case UiLanguage::EnUs: return en;
+        case UiLanguage::RuRu: return ru;
+        case UiLanguage::ZhCn:
+        default: return zh;
+    }
 }
 
 const wchar_t* ZoneLabel(const HitZone& z) {
-    return IsEnglishLocked() ? z.label_en : z.label_zh;
+    return PickLang(z.label_zh, z.label_en, z.label_ru);
 }
 
-void SetStatusBilingualLocked(const wchar_t* zh, const wchar_t* en) {
+void SetStatusLocalizedLocked(const wchar_t* zh, const wchar_t* en, const wchar_t* ru) {
     g_panel.status_zh = zh ? zh : kDefaultStatusZh;
     g_panel.status_en = en ? en : kDefaultStatusEn;
+    g_panel.status_ru = ru ? ru : kDefaultStatusRu;
+}
+
+const wchar_t* UiLanguageToIniString(UiLanguage lang) {
+    switch (lang) {
+        case UiLanguage::EnUs: return L"en";
+        case UiLanguage::RuRu: return L"ru";
+        case UiLanguage::ZhCn:
+        default: return L"zh";
+    }
+}
+
+UiLanguage ParseIniUiLanguage(const wchar_t* raw) {
+    if (!raw) {
+        return UiLanguage::ZhCn;
+    }
+    if (_wcsicmp(raw, L"ru") == 0 || _wcsicmp(raw, L"ru-ru") == 0 || _wcsicmp(raw, L"2") == 0) {
+        return UiLanguage::RuRu;
+    }
+    if (_wcsicmp(raw, L"en") == 0 || _wcsicmp(raw, L"en-us") == 0 || _wcsicmp(raw, L"1") == 0) {
+        return UiLanguage::EnUs;
+    }
+    return UiLanguage::ZhCn;
 }
 
 int ClampFilterPreset(int v) {
@@ -262,6 +294,7 @@ struct EffectSliderSpec {
     const wchar_t* ini_key;
     const wchar_t* label_zh;
     const wchar_t* label_en;
+    const wchar_t* label_ru;
     int VisualConfig::*member;
     void (*set_fn)(int);
     int (*get_fn)();
@@ -273,22 +306,22 @@ struct EffectSliderSpec {
 constexpr size_t kLightingSliderCount = 12;
 constexpr size_t kEffectSliderCount = 16;
 constexpr std::array<EffectSliderSpec, kEffectSliderCount> kSliderSpecs = {{
-    {L"Phase3Strength", L"材质法线与边缘光", L"Surface Normals & Rim", &VisualConfig::phase3_strength, &SetPhase3StrengthPct, &GetPhase3StrengthPct, 0, 200, 100},
-    {L"AfPointStrength", L"16x 过滤与动态点光", L"16x AF & Point Lights", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct, 0, 200, 100},
-    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct, 0, 200, 100},
-    {L"AoStrength", L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", &VisualConfig::ao_strength, &SetRouteCAoStrengthPct, &GetRouteCAoStrengthPct, 0, 200, 100},
-    {L"P0SscsStrength", L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct, 0, 200, 100},
-    {L"P1SoftStrength", L"软粒子平滑", L"Soft Particles", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct, 0, 200, 100},
-    {L"P2AerialStrength", L"空气透视与暗角", L"Aerial Fog & Vignette", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct, 0, 200, 100},
-    {L"P2SsrStrength", L"水面反射 (SSR)", L"Water Reflections (SSR)", &VisualConfig::p2_ssr_strength, &SetP2SsrStrengthPct, &GetP2SsrStrengthPct, 0, 200, 100},
-    {L"P2FilterStrength", L"风格滤镜", L"Style Filter", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct, 0, 200, 100},
-    {L"P2LutStrength", L"3D LUT 调色", L"3D LUT Grading", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct, 0, 200, 100},
-    {L"WeatherRainStrength", L"雨天湿地倒影", L"Rain & Wet Ground", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct, 0, 200, 100},
-    {L"N5IblWrapStrength", L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct, 0, 200, 100},
-    {L"InkSilhouettePct", L"轮廓强度", L"Outline Strength", &VisualConfig::ink_silhouette_pct, &SetInkSilhouettePct, &GetInkSilhouettePct, 0, 100, 100},
-    {L"InkWeightPct", L"笔触粗细", L"Stroke Weight", &VisualConfig::ink_weight_pct, &SetInkWeightPct, &GetInkWeightPct, 50, 200, 200},
-    {L"CurvHighlightPct", L"凸棱提亮与高光抗闪", L"Convex Bevel & Spec AA", &VisualConfig::curv_highlight_pct, &SetPhase3CurvHighlightPct, &GetPhase3CurvHighlightPct, 0, 200, 100},
-    {L"CurvCrevicePct", L"凹槽阴影压暗", L"Crevice Darkening", &VisualConfig::curv_crevice_pct, &SetPhase3CurvCrevicePct, &GetPhase3CurvCrevicePct, 0, 200, 100},
+    {L"Phase3Strength", L"材质法线与边缘光", L"Surface Normals & Rim", L"Нормали и контурный свет", &VisualConfig::phase3_strength, &SetPhase3StrengthPct, &GetPhase3StrengthPct, 0, 200, 100},
+    {L"AfPointStrength", L"16x 过滤与动态点光", L"16x AF & Point Lights", L"16x AF и точечный свет", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct, 0, 200, 100},
+    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive", L"Микронормали / Блик / Свечение", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct, 0, 200, 100},
+    {L"AoStrength", L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", L"Затенение окружения (SSAO)", &VisualConfig::ao_strength, &SetRouteCAoStrengthPct, &GetRouteCAoStrengthPct, 0, 200, 100},
+    {L"P0SscsStrength", L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)", L"Контактные тени (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct, 0, 200, 100},
+    {L"P1SoftStrength", L"软粒子平滑", L"Soft Particles", L"Мягкие частицы", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct, 0, 200, 100},
+    {L"P2AerialStrength", L"空气透视与暗角", L"Aerial Fog & Vignette", L"Воздушная дымка и виньетка", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct, 0, 200, 100},
+    {L"P2SsrStrength", L"水面反射 (SSR)", L"Water Reflections (SSR)", L"Отражения воды (SSR)", &VisualConfig::p2_ssr_strength, &SetP2SsrStrengthPct, &GetP2SsrStrengthPct, 0, 200, 100},
+    {L"P2FilterStrength", L"风格滤镜", L"Style Filter", L"Цветовой фильтр", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct, 0, 200, 100},
+    {L"P2LutStrength", L"3D LUT 调色", L"3D LUT Grading", L"Цветокоррекция 3D LUT", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct, 0, 200, 100},
+    {L"WeatherRainStrength", L"雨天湿地倒影", L"Rain & Wet Ground", L"Дождь и мокрая земля", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct, 0, 200, 100},
+    {L"N5IblWrapStrength", L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap", L"Блеск металла и мягкий свет", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct, 0, 200, 100},
+    {L"InkSilhouettePct", L"轮廓强度", L"Outline Strength", L"Интенсивность контура", &VisualConfig::ink_silhouette_pct, &SetInkSilhouettePct, &GetInkSilhouettePct, 0, 100, 100},
+    {L"InkWeightPct", L"笔触粗细", L"Stroke Weight", L"Толщина линий", &VisualConfig::ink_weight_pct, &SetInkWeightPct, &GetInkWeightPct, 50, 200, 200},
+    {L"CurvHighlightPct", L"凸棱提亮与高光抗闪", L"Convex Bevel & Spec AA", L"Подсветка граней и Spec AA", &VisualConfig::curv_highlight_pct, &SetPhase3CurvHighlightPct, &GetPhase3CurvHighlightPct, 0, 200, 100},
+    {L"CurvCrevicePct", L"凹槽阴影压暗", L"Crevice Darkening", L"Затемнение щелей", &VisualConfig::curv_crevice_pct, &SetPhase3CurvCrevicePct, &GetPhase3CurvCrevicePct, 0, 200, 100},
 }};
 
 constexpr std::array<int, 9> kSection1SliderIndices = {0, 1, 2, 11, 3, 4, 5, 6, 7};
@@ -333,11 +366,13 @@ void ApplyEffectStrengthByIndex(int slider_idx, int pct) {
     } else if ((slider_idx == 14 || slider_idx == 15) && clamped > 0 && !IsPhase3CurvatureEnabled()) {
         SetPhase3CurvatureEnabled(true);
     }
-    wchar_t msg_zh[96] = {};
-    wchar_t msg_en[96] = {};
+    wchar_t msg_zh[128] = {};
+    wchar_t msg_en[128] = {};
+    wchar_t msg_ru[128] = {};
     swprintf_s(msg_zh, L"%ls 已调至: %d%%", spec.label_zh, clamped);
     swprintf_s(msg_en, L"%ls: %d%%", spec.label_en, clamped);
-    SetStatusBilingualLocked(msg_zh, msg_en);
+    swprintf_s(msg_ru, L"%ls: %d%%", spec.label_ru, clamped);
+    SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
     g_panel.active_custom_slot = -1;
     g_panel.dirty = true;
 }
@@ -443,7 +478,7 @@ bool SaveConfigFileLocked(const wchar_t* path_override) {
                                                                         : g_panel.ini_path);
     g_panel.ini_path = target;
     ::WritePrivateProfileStringW(
-        L"Panel", L"Language", IsEnglishLocked() ? L"en" : L"zh", target.c_str());
+        L"Panel", L"Language", UiLanguageToIniString(g_panel.language), target.c_str());
 
     const VisualConfig current = CaptureVisualConfigFromEngine();
     SaveVisualConfigToSection(L"Active", current, target.c_str());
@@ -462,14 +497,23 @@ bool SaveConfigFileLocked(const wchar_t* path_override) {
     return true;
 }
 
-std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
-    const wchar_t* filter_str = english ? L"Off" : L"原";
+std::wstring FormatPresetSummary(const VisualConfig& cfg, UiLanguage lang) {
+    auto pick = [lang](const wchar_t* zh, const wchar_t* en, const wchar_t* ru) {
+        switch (lang) {
+            case UiLanguage::EnUs: return en;
+            case UiLanguage::RuRu: return ru;
+            case UiLanguage::ZhCn:
+            default: return zh;
+        }
+    };
+
+    const wchar_t* filter_str = pick(L"原", L"Off", L"Выкл");
     if (cfg.p2_filter_preset == 1) filter_str = L"Hob";
-    else if (cfg.p2_filter_preset == 2) filter_str = english ? L"Dark" : L"暗";
+    else if (cfg.p2_filter_preset == 2) filter_str = pick(L"暗", L"Dark", L"Тёмн");
 
     const wchar_t* lut_str = L"";
-    if (cfg.p2_lut_preset == 1) lut_str = english ? L"·Warm" : L"·暖";
-    else if (cfg.p2_lut_preset == 2) lut_str = english ? L"·Cold" : L"·冷";
+    if (cfg.p2_lut_preset == 1) lut_str = pick(L"·暖", L"·Warm", L"·Тёп");
+    else if (cfg.p2_lut_preset == 2) lut_str = pick(L"·冷", L"·Cold", L"·Хол");
     else if (cfg.p2_lut_preset == 3) lut_str = L"·CUBE";
 
     const wchar_t* smaa_str = L"";
@@ -477,12 +521,12 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
     else if (cfg.smaa_mode == 2) smaa_str = L"·SMAA-D";
 
     const wchar_t* ink_str = L"";
-    if (cfg.ink_preset == 1) ink_str = english ? L"·Fine" : L"·细";
-    else if (cfg.ink_preset == 2) ink_str = english ? L"·Ink" : L"·绘";
-    else if (cfg.ink_preset == 3) ink_str = english ? L"·Comic" : L"·漫";
-    else if (cfg.ink_preset == 4) ink_str = english ? L"·Ink*" : L"·描*";
+    if (cfg.ink_preset == 1) ink_str = pick(L"·细", L"·Fine", L"·Тон");
+    else if (cfg.ink_preset == 2) ink_str = pick(L"·绘", L"·Ink", L"·Туш");
+    else if (cfg.ink_preset == 3) ink_str = pick(L"·漫", L"·Comic", L"·Ком");
+    else if (cfg.ink_preset == 4) ink_str = pick(L"·描*", L"·Ink*", L"·Туш*");
 
-    const wchar_t* curv_str = cfg.curv_drybrush_enabled ? (english ? L"·Edg" : L"·棱") : L"";
+    const wchar_t* curv_str = cfg.curv_drybrush_enabled ? pick(L"·棱", L"·Edg", L"·Гр") : L"";
 
     int on_count = 0;
     if (cfg.phase3_enhance) ++on_count;
@@ -495,31 +539,32 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
     if (cfg.p2_ssr_enabled) ++on_count;
     if (cfg.n5_ibl_wrap_enabled) ++on_count;
 
-    wchar_t buf[64] = {};
+    wchar_t buf[96] = {};
     swprintf_s(buf, L"%d/9·%ls%ls%ls%ls%ls", on_count, filter_str, lut_str, smaa_str, ink_str, curv_str);
     return buf;
 }
 
 std::vector<HitZone> BuildHitZones() {
     std::vector<HitZone> zones;
-    zones.reserve(112);
+    zones.reserve(116);
 
-    // Shared Chrome (tab = -1): Close [X], [中], [EN], TitleDrag, Top 2 Tabs
+    // Shared Chrome (tab = -1): Close [X], [中], [EN], [RU], TitleDrag, Top 2 Tabs
     zones.push_back({RECT{static_cast<LONG>(kPanelWidth - 38), 6,
                           static_cast<LONG>(kPanelWidth - 10), 32},
-                     HitTargetKind::CloseButton, L"×", L"×", -1});
-    zones.push_back({RECT{474, 7, 512, 31}, HitTargetKind::LangZh, L"中", L"中", -1});
-    zones.push_back({RECT{516, 7, 554, 31}, HitTargetKind::LangEn, L"EN", L"EN", -1});
+                     HitTargetKind::CloseButton, L"×", L"×", L"×", -1});
+    zones.push_back({RECT{438, 7, 474, 31}, HitTargetKind::LangZh, L"中", L"中", L"中", -1});
+    zones.push_back({RECT{478, 7, 514, 31}, HitTargetKind::LangEn, L"EN", L"EN", L"EN", -1});
+    zones.push_back({RECT{518, 7, 554, 31}, HitTargetKind::LangRu, L"RU", L"RU", L"RU", -1});
     zones.push_back({RECT{0, 0, static_cast<LONG>(kPanelWidth), kTitleBarHeight},
-                     HitTargetKind::TitleDrag, L"", L"", -1});
+                     HitTargetKind::TitleDrag, L"", L"", L"", -1});
 
     // Top 2-Tab Navigation Bar (y = 44..72, content width 568 = 280 + 8 + 280)
     zones.push_back({RECT{kPaddingX, 44, 296, 72},
                      HitTargetKind::TabLighting,
-                     L"1. 预设 · 核心画质", L"1. Presets & Core", -1});
+                     L"1. 预设 · 核心画质", L"1. Presets & Core", L"1. Пресеты и графика", -1});
     zones.push_back({RECT{304, 44, 584, 72},
                      HitTargetKind::TabInkPresets,
-                     L"2. 调色 · 描边 · 天气", L"2. Style · Ink · Weather", -1});
+                     L"2. 调色 · 描边 · 天气", L"2. Style · Ink · Weather", L"2. Стиль · Контур · Погода", -1});
 
     // Common horizontal grid metrics inside x = 16..584 (568 px)
     const int pill3_w = 184;
@@ -531,20 +576,20 @@ std::vector<HitZone> BuildHitZones() {
     // Section 1: Built-in Presets (y = 104..130)
     int y = 104;
     zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 26},
-                     HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+", 0});
+                     HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+", L"Полный HD+", 0});
     zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
                           kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 26},
-                     HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon", 0});
+                     HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon", L"Тёмное подземелье", 0});
     zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
                           kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 26},
-                     HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla", 0});
+                     HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla", L"Оригинал", 0});
 
     // Section 2: 10 Custom Presets (2 columns x 5 rows, y = 162..298)
     const int base_y = 162;
     const int col_w = 280;
     const int col_gap = 8;
     const int clear_w = 24;
-    const int save_w = 40;
+    const int save_w = 44;
     const int btn_gap = 3;
     const int load_w = col_w - save_w - clear_w - 2 * btn_gap;
     for (int i = 0; i < kCustomPresetCount; ++i) {
@@ -557,114 +602,119 @@ std::vector<HitZone> BuildHitZones() {
         const auto clear_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomClear0) + i);
         const int save_x = cx + load_w + btn_gap;
         const int clear_x = save_x + save_w + btn_gap;
-        zones.push_back({RECT{cx, ry, cx + load_w, ry + 24}, load_kind, L"", L"", 0});
-        zones.push_back({RECT{save_x, ry, save_x + save_w, ry + 24}, save_kind, L"保存", L"Save", 0});
-        zones.push_back({RECT{clear_x, ry, cx + col_w, ry + 24}, clear_kind, L"×", L"×", 0});
+        zones.push_back({RECT{cx, ry, cx + load_w, ry + 24}, load_kind, L"", L"", L"", 0});
+        zones.push_back({RECT{save_x, ry, save_x + save_w, ry + 24}, save_kind, L"保存", L"Save", L"Сохр.", 0});
+        zones.push_back({RECT{clear_x, ry, cx + col_w, ry + 24}, clear_kind, L"×", L"×", L"×", 0});
     }
 
     // Section 3: Core Render Toggles (header actions y = 306..325, 9 rows y = 333..591)
-    zones.push_back({RECT{358, 306, 442, 325}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%", 0});
-    zones.push_back({RECT{448, 306, 513, 325}, HitTargetKind::ToggleAllOn, L"全开", L"All On", 0});
-    zones.push_back({RECT{519, 306, 584, 325}, HitTargetKind::ToggleAllOff, L"全关", L"All Off", 0});
+    zones.push_back({RECT{352, 306, 438, 325}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%", L"Сброс 100%", 0});
+    zones.push_back({RECT{444, 306, 508, 325}, HitTargetKind::ToggleAllOn, L"全开", L"All On", L"Вкл. всё", 0});
+    zones.push_back({RECT{514, 306, 584, 325}, HitTargetKind::ToggleAllOff, L"全关", L"All Off", L"Выкл. всё", 0});
 
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
+        const wchar_t* label_ru;
     } kToggles[9] = {
-        {HitTargetKind::TogglePhase3, L"材质法线与边缘光", L"Surface Normals & Rim"},
-        {HitTargetKind::ToggleAfPoint, L"16x 过滤与动态点光", L"16x AF & Point Lights"},
-        {HitTargetKind::ToggleP0RimLit, L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive"},
-        {HitTargetKind::TogglePhase3IblWrap, L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap"},
-        {HitTargetKind::ToggleAo, L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)"},
-        {HitTargetKind::ToggleP0Sscs, L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)"},
-        {HitTargetKind::ToggleP1SoftParticles, L"软粒子平滑", L"Soft Particles"},
-        {HitTargetKind::ToggleP2AerialVignette, L"空气透视与暗角", L"Aerial Fog & Vignette"},
-        {HitTargetKind::ToggleP2Ssr, L"水面反射 (SSR)", L"Water Reflections (SSR)"},
+        {HitTargetKind::TogglePhase3, L"材质法线与边缘光", L"Surface Normals & Rim", L"Нормали и контурный свет"},
+        {HitTargetKind::ToggleAfPoint, L"16x 过滤与动态点光", L"16x AF & Point Lights", L"16x AF и точечный свет"},
+        {HitTargetKind::ToggleP0RimLit, L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive", L"Микронормали / Блик / Свечение"},
+        {HitTargetKind::TogglePhase3IblWrap, L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap", L"Блеск металла и мягкий свет"},
+        {HitTargetKind::ToggleAo, L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", L"Затенение окружения (SSAO)"},
+        {HitTargetKind::ToggleP0Sscs, L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)", L"Контактные тени (SSCS)"},
+        {HitTargetKind::ToggleP1SoftParticles, L"软粒子平滑", L"Soft Particles", L"Мягкие частицы"},
+        {HitTargetKind::ToggleP2AerialVignette, L"空气透视与暗角", L"Aerial Fog & Vignette", L"Воздушная дымка и виньетка"},
+        {HitTargetKind::ToggleP2Ssr, L"水面反射 (SSR)", L"Water Reflections (SSR)", L"Отражения воды (SSR)"},
     };
     y = 333;
     for (int i = 0; i < 9; ++i) {
         zones.push_back({RECT{kPaddingX, y, kSliderZoneLeft - 4, y + 26},
-                         kToggles[i].kind, kToggles[i].label_zh, kToggles[i].label_en, 0});
+                         kToggles[i].kind, kToggles[i].label_zh, kToggles[i].label_en, kToggles[i].label_ru, 0});
         const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
         const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx);
-        zones.push_back({RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 26}, s_kind, L"", L"", 0});
+        zones.push_back({RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 26}, s_kind, L"", L"", L"", 0});
         y += 29;
     }
 
     // ==================== TAB 1: Style Filter, LUT, SMAA, Ink, Curvature, Weather ====================
     // Section 1: Style Filter (Slider8 y = 76..98, 3 pills y = 104..129)
-    zones.push_back({RECT{kSliderZoneLeft, 76, kSliderZoneRight, 98}, HitTargetKind::Slider8, L"", L"", 1});
+    zones.push_back({RECT{kSliderZoneLeft, 76, kSliderZoneRight, 98}, HitTargetKind::Slider8, L"", L"", L"", 1});
     y = 104;
     zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 25},
-                     HitTargetKind::FilterOff, L"关闭", L"Off", 1});
+                     HitTargetKind::FilterOff, L"关闭", L"Off", L"Выкл.", 1});
     zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
                           kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 25},
-                     HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant", 1});
+                     HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant", L"Hob Яркий", 1});
     zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
                           kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 25},
-                     HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film", 1});
+                     HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film", L"Тёмное кино", 1});
 
     // Section 2: 3D LUT Color Grading (Slider9 y = 134..156, 4 pills y = 162..187)
-    zones.push_back({RECT{kSliderZoneLeft, 134, kSliderZoneRight, 156}, HitTargetKind::Slider9, L"", L"", 1});
+    zones.push_back({RECT{kSliderZoneLeft, 134, kSliderZoneRight, 156}, HitTargetKind::Slider9, L"", L"", L"", 1});
     y = 162;
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
+        const wchar_t* label_ru;
     } kLuts[4] = {
-        {HitTargetKind::LutOff, L"关闭", L"Off"},
-        {HitTargetKind::LutTealOrange, L"映画暖青", L"Teal & Orange"},
-        {HitTargetKind::LutColdNordic, L"冷峻史诗", L"Cold Nordic"},
-        {HitTargetKind::LutCustomCube, L"外部 .cube", L"Custom .cube"},
+        {HitTargetKind::LutOff, L"关闭", L"Off", L"Выкл."},
+        {HitTargetKind::LutTealOrange, L"映画暖青", L"Teal & Orange", L"Бирюза-янтарь"},
+        {HitTargetKind::LutColdNordic, L"冷峻史诗", L"Cold Nordic", L"Холодный север"},
+        {HitTargetKind::LutCustomCube, L"外部 .cube", L"Custom .cube", L"Свой .cube"},
     };
     for (int i = 0; i < 4; ++i) {
         const int lx = kPaddingX + i * (pill4_w + pill4_gap);
-        zones.push_back({RECT{lx, y, lx + pill4_w, y + 25}, kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en, 1});
+        zones.push_back({RECT{lx, y, lx + pill4_w, y + 25},
+                         kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en, kLuts[i].label_ru, 1});
     }
 
     // Section 3: SMAA Anti-Aliasing (3 pills y = 220..245)
     y = 220;
     zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 25},
-                     HitTargetKind::SmaaOff, L"关闭", L"Off", 1});
+                     HitTargetKind::SmaaOff, L"关闭", L"Off", L"Выкл.", 1});
     zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
                           kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 25},
-                     HitTargetKind::SmaaColor, L"色彩 (Color)", L"Color", 1});
+                     HitTargetKind::SmaaColor, L"色彩 (Color)", L"Color", L"Цвет (Color)", 1});
     zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
                           kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 25},
-                     HitTargetKind::SmaaDepthColor, L"深度+色彩 (双检)", L"Depth+Color", 1});
+                     HitTargetKind::SmaaDepthColor, L"深度+色彩 (双检)", L"Depth+Color", L"Глубина + Цвет", 1});
 
     // Section 4: Stylized Ink (4 Mode pills y = 278..302, 4 Tint pills y = 307..331, 2 Sliders y = 336..390)
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
+        const wchar_t* label_ru;
     } kInkModes[4] = {
-        {HitTargetKind::InkOff, L"关闭", L"Off"},
-        {HitTargetKind::InkFine, L"精致细线", L"Fine Ink"},
-        {HitTargetKind::InkStandard, L"手绘标准", L"Hand-Drawn"},
-        {HitTargetKind::InkComicBold, L"美漫粗墨", L"Comic Bold"},
+        {HitTargetKind::InkOff, L"关闭", L"Off", L"Выкл."},
+        {HitTargetKind::InkFine, L"精致细线", L"Fine Ink", L"Тонкая тушь"},
+        {HitTargetKind::InkStandard, L"手绘标准", L"Hand-Drawn", L"Рисованный"},
+        {HitTargetKind::InkComicBold, L"美漫粗墨", L"Comic Bold", L"Жирный комикс"},
     };
     for (int i = 0; i < 4; ++i) {
         const int lx = kPaddingX + i * (pill4_w + pill4_gap);
         zones.push_back({RECT{lx, 278, lx + pill4_w, 302},
-                         kInkModes[i].kind, kInkModes[i].label_zh, kInkModes[i].label_en, 1});
+                         kInkModes[i].kind, kInkModes[i].label_zh, kInkModes[i].label_en, kInkModes[i].label_ru, 1});
     }
 
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
+        const wchar_t* label_ru;
     } kInkTints[4] = {
-        {HitTargetKind::InkTintAdaptive, L"自适应色", L"Adaptive"},
-        {HitTargetKind::InkTintWarm, L"暖褐墨", L"Warm Sepia"},
-        {HitTargetKind::InkTintCool, L"冷靛墨", L"Cool Indigo"},
-        {HitTargetKind::InkTintCharcoal, L"暗炭墨", L"Charcoal"},
+        {HitTargetKind::InkTintAdaptive, L"自适应色", L"Adaptive", L"Адаптивный"},
+        {HitTargetKind::InkTintWarm, L"暖褐墨", L"Warm Sepia", L"Тёплая сепия"},
+        {HitTargetKind::InkTintCool, L"冷靛墨", L"Cool Indigo", L"Хол. индиго"},
+        {HitTargetKind::InkTintCharcoal, L"暗炭墨", L"Charcoal", L"Угольный"},
     };
     for (int i = 0; i < 4; ++i) {
         const int lx = kPaddingX + i * (pill4_w + pill4_gap);
         zones.push_back({RECT{lx, 307, lx + pill4_w, 331},
-                         kInkTints[i].kind, kInkTints[i].label_zh, kInkTints[i].label_en, 1});
+                         kInkTints[i].kind, kInkTints[i].label_zh, kInkTints[i].label_en, kInkTints[i].label_ru, 1});
     }
 
     for (int i = 0; i < 2; ++i) {
@@ -672,29 +722,31 @@ std::vector<HitZone> BuildHitZones() {
         const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i);
         const auto& spec = kSliderSpecs[kLightingSliderCount + static_cast<size_t>(i)];
         zones.push_back({RECT{kPaddingX, ry, kSliderZoneRight, ry + 25},
-                         s_kind, spec.label_zh, spec.label_en, 1});
+                         s_kind, spec.label_zh, spec.label_en, spec.label_ru, 1});
     }
 
     // Section 5: 3D Curvature Dry-Brush (y = 423..477)
     zones.push_back({RECT{kPaddingX, 423, kSliderZoneLeft - 4, 448},
                      HitTargetKind::ToggleCurvDryBrush,
                      L"凸棱提亮与高光抗闪",
-                     L"Convex Bevel & Spec AA", 1});
+                     L"Convex Bevel & Spec AA",
+                     L"Подсветка граней и Spec AA", 1});
     zones.push_back({RECT{kSliderZoneLeft, 423, kSliderZoneRight, 448},
-                     HitTargetKind::Slider14, L"", L"", 1});
+                     HitTargetKind::Slider14, L"", L"", L"", 1});
     zones.push_back({RECT{kPaddingX, 452, kSliderZoneRight, 477},
                      HitTargetKind::Slider15,
-                     kSliderSpecs[15].label_zh, kSliderSpecs[15].label_en, 1});
+                     kSliderSpecs[15].label_zh, kSliderSpecs[15].label_en, kSliderSpecs[15].label_ru, 1});
 
     // Section 6: Weather & Time of Day (y = 510..594)
     zones.push_back({RECT{kPaddingX, 510, kSliderZoneLeft - 4, 535},
                      HitTargetKind::ToggleWeatherRain,
                      L"雨天湿地倒影",
-                     L"Rain & Wet Ground", 1});
+                     L"Rain & Wet Ground",
+                     L"Дождь и мокрая земля", 1});
     zones.push_back({RECT{kSliderZoneLeft, 510, kSliderZoneRight, 535},
-                     HitTargetKind::Slider10, L"", L"", 1});
+                     HitTargetKind::Slider10, L"", L"", L"", 1});
     zones.push_back({RECT{kPaddingX, 539, kSliderZoneRight, 564},
-                     HitTargetKind::SliderTime, L"昼夜时间", L"Time of Day", 1});
+                     HitTargetKind::SliderTime, L"昼夜时间", L"Time of Day", L"Время суток", 1});
 
     const int five_pill_w = 108;
     const int five_pill_gap = 7;
@@ -702,17 +754,18 @@ std::vector<HitZone> BuildHitZones() {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
+        const wchar_t* label_ru;
     } kTimePills[5] = {
-        {HitTargetKind::TimeAuto, L"自然", L"Auto"},
-        {HitTargetKind::TimeDawn, L"清晨 06", L"Dawn 06"},
-        {HitTargetKind::TimeNoon, L"正午 12", L"Noon 12"},
-        {HitTargetKind::TimeDusk, L"黄昏 18", L"Dusk 18"},
-        {HitTargetKind::TimeMidnight, L"午夜 24", L"Night 24"},
+        {HitTargetKind::TimeAuto, L"自然", L"Auto", L"Авто"},
+        {HitTargetKind::TimeDawn, L"清晨 06", L"Dawn 06", L"Рассвет 06"},
+        {HitTargetKind::TimeNoon, L"正午 12", L"Noon 12", L"Полдень 12"},
+        {HitTargetKind::TimeDusk, L"黄昏 18", L"Dusk 18", L"Закат 18"},
+        {HitTargetKind::TimeMidnight, L"午夜 24", L"Night 24", L"Ночь 24"},
     };
     for (int i = 0; i < 5; ++i) {
         const int px = kPaddingX + i * (five_pill_w + five_pill_gap);
         zones.push_back({RECT{px, 569, px + five_pill_w, 594},
-                         kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, 1});
+                         kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, kTimePills[i].label_ru, 1});
     }
 
     return zones;
@@ -780,6 +833,22 @@ bool ClientPointToRenderTarget(HWND hwnd, LPARAM lParam, float& out_x, float& ou
     return true;
 }
 
+void DestroyPanelFontsLocked() {
+    auto del = [](HFONT& f) {
+        if (f) {
+            ::DeleteObject(f);
+            f = nullptr;
+        }
+    };
+    del(g_panel.font_title);
+    del(g_panel.font_section);
+    del(g_panel.font_body);
+    del(g_panel.font_small);
+    del(g_panel.font_cjk_section);
+    del(g_panel.font_cjk_small);
+    g_panel.fonts_ready = false;
+}
+
 void DestroyGdiSurfaceLocked() {
     if (g_panel.mem_dc && g_panel.prev_bitmap) {
         ::SelectObject(g_panel.mem_dc, g_panel.prev_bitmap);
@@ -790,37 +859,76 @@ void DestroyGdiSurfaceLocked() {
         g_panel.dib_bitmap = nullptr;
         g_panel.dib_pixels = nullptr;
     }
-    if (g_panel.font_title) {
-        ::DeleteObject(g_panel.font_title);
-        g_panel.font_title = nullptr;
-    }
-    if (g_panel.font_section) {
-        ::DeleteObject(g_panel.font_section);
-        g_panel.font_section = nullptr;
-    }
-    if (g_panel.font_body) {
-        ::DeleteObject(g_panel.font_body);
-        g_panel.font_body = nullptr;
-    }
-    if (g_panel.font_small) {
-        ::DeleteObject(g_panel.font_small);
-        g_panel.font_small = nullptr;
-    }
+    DestroyPanelFontsLocked();
     if (g_panel.mem_dc) {
         ::DeleteDC(g_panel.mem_dc);
         g_panel.mem_dc = nullptr;
     }
 }
 
-HFONT CreatePanelFont(int height_px, int weight) {
+int CALLBACK EnumFontExistsProc(const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM lparam) {
+    *reinterpret_cast<bool*>(lparam) = true;
+    return 0;
+}
+
+bool IsGdiFontInstalled(HDC dc, const wchar_t* face_name) {
+    if (!dc || !face_name || !face_name[0]) {
+        return false;
+    }
+    LOGFONTW lf{};
+    lf.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy_s(lf.lfFaceName, face_name, _TRUNCATE);
+    bool found = false;
+    ::EnumFontFamiliesExW(dc, &lf, &EnumFontExistsProc, reinterpret_cast<LPARAM>(&found), 0);
+    return found;
+}
+
+// Why NOT: do not hardcode L"Microsoft YaHei UI" — Windows 7 lacks that font,
+// and Cyrillic/Latin renders sharper and more compactly in Segoe UI.
+const wchar_t* PickPanelFontFace(HDC dc, UiLanguage lang) {
+    static constexpr const wchar_t* kZhFonts[] = {
+        L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun", L"Segoe UI", L"Arial", nullptr};
+    static constexpr const wchar_t* kLatinCyrillicFonts[] = {
+        L"Segoe UI", L"Tahoma", L"Arial", L"Microsoft YaHei UI", L"Microsoft YaHei", nullptr};
+    const wchar_t* const* candidates = (lang == UiLanguage::ZhCn) ? kZhFonts : kLatinCyrillicFonts;
+    for (size_t i = 0; candidates[i] != nullptr; ++i) {
+        if (IsGdiFontInstalled(dc, candidates[i])) {
+            return candidates[i];
+        }
+    }
+    return L"Arial";
+}
+
+HFONT CreatePanelFont(int height_px, int weight, const wchar_t* face_name) {
     return ::CreateFontW(
         -height_px, 0, 0, 0, weight, FALSE, FALSE, FALSE,
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Microsoft YaHei UI");
+        ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face_name);
+}
+
+void EnsurePanelFontsLocked() {
+    if (!g_panel.mem_dc) {
+        return;
+    }
+    if (g_panel.fonts_ready && g_panel.font_lang == g_panel.language) {
+        return;
+    }
+    DestroyPanelFontsLocked();
+    const wchar_t* face = PickPanelFontFace(g_panel.mem_dc, g_panel.language);
+    const wchar_t* cjk_face = PickPanelFontFace(g_panel.mem_dc, UiLanguage::ZhCn);
+    g_panel.font_title = CreatePanelFont(16, FW_BOLD, face);
+    g_panel.font_section = CreatePanelFont(13, FW_BOLD, face);
+    g_panel.font_body = CreatePanelFont(13, FW_NORMAL, face);
+    g_panel.font_small = CreatePanelFont(12, FW_NORMAL, face);
+    g_panel.font_cjk_section = CreatePanelFont(13, FW_BOLD, cjk_face);
+    g_panel.font_cjk_small = CreatePanelFont(12, FW_NORMAL, cjk_face);
+    g_panel.font_lang = g_panel.language;
+    g_panel.fonts_ready = true;
 }
 
 bool EnsureGdiSurfaceLocked() {
     if (g_panel.mem_dc && g_panel.dib_pixels) {
+        EnsurePanelFontsLocked();
         return true;
     }
     HDC screen_dc = ::GetDC(nullptr);
@@ -847,10 +955,7 @@ bool EnsureGdiSurfaceLocked() {
     g_panel.dib_pixels = static_cast<uint32_t*>(bits);
     g_panel.prev_bitmap = ::SelectObject(g_panel.mem_dc, g_panel.dib_bitmap);
 
-    g_panel.font_title = CreatePanelFont(16, FW_BOLD);
-    g_panel.font_section = CreatePanelFont(13, FW_BOLD);
-    g_panel.font_body = CreatePanelFont(13, FW_NORMAL);
-    g_panel.font_small = CreatePanelFont(12, FW_NORMAL);
+    EnsurePanelFontsLocked();
     ::SetBkMode(g_panel.mem_dc, TRANSPARENT);
     return true;
 }
@@ -1004,11 +1109,11 @@ void DrawTimeSlider(
     DrawBorderRect(dc, knob_r, knob_fill, knob_border, 4);
 
     // Numeric hour readout
-    wchar_t time_buf[16] = {};
+    wchar_t time_buf[24] = {};
     if (locked && hours >= 0) {
         swprintf_s(time_buf, L"%02d:00", clamped_hour);
     } else {
-        swprintf_s(time_buf, PickLang(L"自然(%02d)", L"Auto(%02d)"), clamped_hour);
+        swprintf_s(time_buf, PickLang(L"自然(%02d)", L"Auto(%02d)", L"Авто(%02d)"), clamped_hour);
     }
     const COLORREF txt_col = locked ? RGB(248, 204, 118) : RGB(164, 184, 212);
     const RECT read_r{kSliderReadoutLeft, zone_rect.top, kSliderReadoutRight, zone_rect.bottom};
@@ -1035,15 +1140,15 @@ void PaintPanelToDibLocked() {
     ::SelectObject(dc, old_sep);
     ::DeleteObject(sep);
 
-    const bool en = IsEnglishLocked();
+    const UiLanguage lang = g_panel.language;
     DrawTextBox(dc, g_panel.font_title, RGB(238, 245, 255),
-                RECT{kPaddingX, 0, 466, kTitleBarHeight},
-                PickLang(L"TL2 DX11 画质面板 [F8]", L"TL2 DX11 Panel [F8]"),
+                RECT{kPaddingX, 0, 430, kTitleBarHeight},
+                PickLang(L"TL2 DX11 画质面板 [F8]", L"TL2 DX11 Panel [F8]", L"Панель TL2 DX11 [F8]"),
                 DT_LEFT | DT_VCENTER);
 
-    // Explicit [中] and [EN] language buttons
+    // Explicit [中], [EN], [RU] language buttons
     {
-        const auto draw_lang_btn = [&](HitTargetKind kind, bool active) {
+        const auto draw_lang_btn = [&](HitTargetKind kind, bool active, bool use_cjk_font) {
             const size_t idx = ZoneIndexByKind(kind);
             const bool hovered = (g_panel.hover_index == static_cast<int>(idx));
             const COLORREF fill = active ? RGB(42, 112, 186)
@@ -1051,12 +1156,15 @@ void PaintPanelToDibLocked() {
             const COLORREF border = active ? RGB(114, 194, 255)
                                            : (hovered ? RGB(92, 136, 198) : RGB(56, 70, 96));
             DrawBorderRect(dc, zones[idx].rect, fill, border, 5);
-            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+            HFONT f = use_cjk_font ? (active ? g_panel.font_cjk_section : g_panel.font_cjk_small)
+                                   : (active ? g_panel.font_section : g_panel.font_small);
+            DrawTextBox(dc, f,
                         active ? RGB(248, 252, 255) : (hovered ? RGB(214, 226, 244) : RGB(156, 170, 194)),
                         zones[idx].rect, ZoneLabel(zones[idx]), DT_CENTER | DT_VCENTER);
         };
-        draw_lang_btn(HitTargetKind::LangZh, !en);
-        draw_lang_btn(HitTargetKind::LangEn, en);
+        draw_lang_btn(HitTargetKind::LangZh, lang == UiLanguage::ZhCn, true);
+        draw_lang_btn(HitTargetKind::LangEn, lang == UiLanguage::EnUs, false);
+        draw_lang_btn(HitTargetKind::LangRu, lang == UiLanguage::RuRu, false);
     }
 
     // Close [X] button
@@ -1092,7 +1200,7 @@ void PaintPanelToDibLocked() {
     if (g_panel.active_tab == 0) {
         // ==================== TAB 0: Presets & Core Render Toggles ====================
         // Section 1: Built-in presets
-        DrawSectionHeader(dc, 80, PickLang(L"内置预设", L"Built-in Presets"));
+        DrawSectionHeader(dc, 80, PickLang(L"内置预设", L"Built-in Presets", L"Встроенные пресеты"));
         for (int i = 0; i < 3; ++i) {
             const size_t z_idx = ZoneIndexByKind(
                 static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::BuiltinFullHd) + i));
@@ -1110,7 +1218,7 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 2: 10 Custom Presets (2 columns x 5 rows)
-        DrawSectionHeader(dc, 138, PickLang(L"自定义预设", L"Custom Presets"));
+        DrawSectionHeader(dc, 138, PickLang(L"自定义预设", L"Custom Presets", L"Пользовательские пресеты"));
         for (int i = 0; i < kCustomPresetCount; ++i) {
             const size_t load_idx = ZoneIndexByKind(
                 static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i));
@@ -1129,13 +1237,16 @@ void PaintPanelToDibLocked() {
                                                                    : (slot.used ? RGB(58, 76, 104) : RGB(42, 48, 62)));
             DrawBorderRect(dc, zones[load_idx].rect, load_fill, load_border, 5);
 
-            wchar_t slot_label[96] = {};
+            wchar_t slot_label[128] = {};
             if (slot.used) {
-                const std::wstring summary = FormatPresetSummary(slot.cfg, en);
-                swprintf_s(slot_label, en ? L"Slot %d [%ls]%ls" : L"预设%d [%ls]%ls",
+                const std::wstring summary = FormatPresetSummary(slot.cfg, lang);
+                swprintf_s(slot_label,
+                           PickLang(L"预设%d [%ls]%ls", L"Slot %d [%ls]%ls", L"Слот %d [%ls]%ls"),
                            i + 1, summary.c_str(), (cfg == slot.cfg) ? L"★" : L"");
             } else {
-                swprintf_s(slot_label, en ? L"Slot %d  (Empty)" : L"预设 %d  (空)", i + 1);
+                swprintf_s(slot_label,
+                           PickLang(L"预设 %d  (空)", L"Slot %d  (Empty)", L"Слот %d  (пусто)"),
+                           i + 1);
             }
             RECT label_r = zones[load_idx].rect;
             label_r.left += 7;
@@ -1164,7 +1275,7 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 3: Core Render Toggles
-        DrawSectionHeader(dc, 308, PickLang(L"核心画质开关", L"Core Render Effects"));
+        DrawSectionHeader(dc, 308, PickLang(L"核心画质开关", L"Core Render Effects", L"Основные эффекты"));
         const bool toggle_states[9] = {
             cfg.phase3_enhance,
             cfg.af_point_enhance,
@@ -1253,9 +1364,9 @@ void PaintPanelToDibLocked() {
     } else {
         // ==================== TAB 1: Style Filter, LUT, SMAA, Ink, Curvature, Weather ====================
         // Section 1: Style Filter pills + strength slider
-        DrawSectionHeader(dc, 80, PickLang(L"风格滤镜", L"Style Filter"));
+        DrawSectionHeader(dc, 80, PickLang(L"风格滤镜", L"Style Filter", L"Цветовой фильтр"));
         DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                    RECT{336, 76, 392, 98}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+                    RECT{320, 76, 392, 98}, PickLang(L"强度", L"Strength", L"Сила"), DT_RIGHT | DT_VCENTER);
         {
             const size_t s8_idx = ZoneIndexByKind(HitTargetKind::Slider8);
             DrawIntensitySlider(dc, zones[s8_idx].rect, cfg.p2_filter_strength,
@@ -1280,9 +1391,9 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 2: 3D LUT Color Grading pills + strength slider
-        DrawSectionHeader(dc, 138, PickLang(L"3D LUT 调色", L"3D LUT Grading"));
+        DrawSectionHeader(dc, 138, PickLang(L"3D LUT 调色", L"3D LUT Grading", L"Цветокоррекция 3D LUT"));
         DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                    RECT{336, 134, 392, 156}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+                    RECT{320, 134, 392, 156}, PickLang(L"强度", L"Strength", L"Сила"), DT_RIGHT | DT_VCENTER);
         {
             const size_t s9_idx = ZoneIndexByKind(HitTargetKind::Slider9);
             DrawIntensitySlider(dc, zones[s9_idx].rect, cfg.p2_lut_strength,
@@ -1307,7 +1418,7 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 3: SMAA Anti-Aliasing
-        DrawSectionHeader(dc, 196, PickLang(L"抗锯齿 (SMAA)", L"Anti-Aliasing (SMAA)"));
+        DrawSectionHeader(dc, 196, PickLang(L"抗锯齿 (SMAA)", L"Anti-Aliasing (SMAA)", L"Сглаживание (SMAA)"));
         for (int i = 0; i < 3; ++i) {
             const size_t z_idx = ZoneIndexByKind(
                 static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::SmaaOff) + i));
@@ -1325,15 +1436,15 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 4: Stylized Silhouette Ink
-        DrawSectionHeader(dc, 254, PickLang(L"手绘描边", L"Stylized Ink"));
+        DrawSectionHeader(dc, 254, PickLang(L"手绘描边", L"Stylized Ink", L"Стилизованный контур"));
         {
-            const wchar_t* badge = PickLang(L"状态: 关闭", L"Status: OFF");
+            const wchar_t* badge = PickLang(L"状态: 关闭", L"Status: OFF", L"Статус: Выкл.");
             COLORREF badge_col = RGB(132, 142, 162);
             if (cfg.ink_preset == 4) {
-                badge = PickLang(L"状态: 自定义", L"Status: Custom");
+                badge = PickLang(L"状态: 自定义", L"Status: Custom", L"Статус: Свой");
                 badge_col = RGB(248, 204, 118);
             } else if (cfg.ink_preset > 0) {
-                badge = PickLang(L"状态: 已启用", L"Status: Active");
+                badge = PickLang(L"状态: 已启用", L"Status: Active", L"Статус: Вкл.");
                 badge_col = RGB(114, 232, 178);
             }
             DrawTextBox(dc, g_panel.font_small, badge_col,
@@ -1412,7 +1523,7 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 5: 3D Curvature Dry-Brush
-        DrawSectionHeader(dc, 399, PickLang(L"3D 曲率提边", L"3D Curvature Edge"));
+        DrawSectionHeader(dc, 399, PickLang(L"3D 曲率提边", L"3D Curvature Edge", L"3D-кривизна граней"));
         {
             const bool curv_on = cfg.curv_drybrush_enabled;
             const size_t tog_idx = ZoneIndexByKind(HitTargetKind::ToggleCurvDryBrush);
@@ -1460,7 +1571,7 @@ void PaintPanelToDibLocked() {
         }
 
         // Section 6: Weather & Time of Day
-        DrawSectionHeader(dc, 486, PickLang(L"天气与时间", L"Weather & Time"));
+        DrawSectionHeader(dc, 486, PickLang(L"天气与时间", L"Weather & Time", L"Погода и время суток"));
         {
             const size_t z_idx = ZoneIndexByKind(HitTargetKind::ToggleWeatherRain);
             const size_t s_idx = ZoneIndexByKind(HitTargetKind::Slider10);
@@ -1550,29 +1661,38 @@ void PaintPanelToDibLocked() {
     }
 
     // Bottom footer bar
-    wchar_t hover_buf[96] = {};
-    const wchar_t* footer_text = en ? g_panel.status_en.c_str() : g_panel.status_zh.c_str();
+    wchar_t hover_buf[128] = {};
+    const wchar_t* footer_text = PickLang(
+        g_panel.status_zh.c_str(), g_panel.status_en.c_str(), g_panel.status_ru.c_str());
     if (g_panel.hover_index >= 0 &&
         static_cast<size_t>(g_panel.hover_index) < zones.size()) {
         const HitTargetKind hover_kind = zones[static_cast<size_t>(g_panel.hover_index)].kind;
         if (hover_kind >= HitTargetKind::CustomClear0 && hover_kind <= HitTargetKind::CustomClear9) {
             const int slot = static_cast<int>(hover_kind) - static_cast<int>(HitTargetKind::CustomClear0);
             if (g_panel.presets[static_cast<size_t>(slot)].used) {
-                swprintf_s(hover_buf, en ? L"Clear Slot %d" : L"清空 预设 %d", slot + 1);
+                swprintf_s(hover_buf,
+                           PickLang(L"清空 预设 %d", L"Clear Slot %d", L"Очистить слот %d"),
+                           slot + 1);
             } else {
-                swprintf_s(hover_buf, en ? L"Slot %d is empty" : L"预设 %d 为空", slot + 1);
+                swprintf_s(hover_buf,
+                           PickLang(L"预设 %d 为空", L"Slot %d is empty", L"Слот %d пуст"),
+                           slot + 1);
             }
             footer_text = hover_buf;
         } else if (hover_kind == HitTargetKind::LutCustomCube) {
             footer_text = IsP2CustomCubeLutLoaded()
                               ? PickLang(L"已载入 <游戏根目录>\\TL2_CustomLUT.cube",
-                                         L"Loaded <GameRoot>\\TL2_CustomLUT.cube")
+                                         L"Loaded <GameRoot>\\TL2_CustomLUT.cube",
+                                         L"Загружен <Корень игры>\\TL2_CustomLUT.cube")
                               : PickLang(L"将 .cube 改名为 TL2_CustomLUT.cube 放入游戏根目录",
-                                         L"Place TL2_CustomLUT.cube in game root folder");
+                                         L"Place TL2_CustomLUT.cube in game root folder",
+                                         L"Поместите TL2_CustomLUT.cube в корневую папку игры");
         } else if (hover_kind == HitTargetKind::LangZh) {
             footer_text = L"切换为简体中文";
         } else if (hover_kind == HitTargetKind::LangEn) {
             footer_text = L"Switch to English";
+        } else if (hover_kind == HitTargetKind::LangRu) {
+            footer_text = L"Переключить на русский";
         }
     }
     FillSolidRect(dc, RECT{0, static_cast<LONG>(kPanelHeight - 28),
@@ -1599,13 +1719,21 @@ void HandleHitClickLocked(int hit_idx) {
             return;
         case HitTargetKind::LangZh:
             g_panel.language = UiLanguage::ZhCn;
-            SetStatusBilingualLocked(L"界面语言已切换为: 简体中文",
+            SetStatusLocalizedLocked(L"界面语言已切换为: 简体中文",
+                                     L"界面语言已切换为: 简体中文",
                                      L"界面语言已切换为: 简体中文");
             break;
         case HitTargetKind::LangEn:
             g_panel.language = UiLanguage::EnUs;
-            SetStatusBilingualLocked(L"UI language switched to: English",
+            SetStatusLocalizedLocked(L"UI language switched to: English",
+                                     L"UI language switched to: English",
                                      L"UI language switched to: English");
+            break;
+        case HitTargetKind::LangRu:
+            g_panel.language = UiLanguage::RuRu;
+            SetStatusLocalizedLocked(L"Язык интерфейса: Русский",
+                                     L"Язык интерфейса: Русский",
+                                     L"Язык интерфейса: Русский");
             break;
         case HitTargetKind::TabLighting:
             if (g_panel.active_tab != 0) {
@@ -1628,8 +1756,9 @@ void HandleHitClickLocked(int hit_idx) {
                 kSliderSpecs[i].set_fn(kSliderSpecs[i].default_val);
             }
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"已将全部 12 项光影强度恢复为默认 100%",
-                                     L"All 12 lighting strength sliders reset to 100%");
+            SetStatusLocalizedLocked(L"已将全部 12 项光影强度恢复为默认 100%",
+                                     L"All 12 lighting strength sliders reset to 100%",
+                                     L"Все 12 ползунков силы сброшены на 100%");
             break;
         }
         case HitTargetKind::ToggleAllOn:
@@ -1649,11 +1778,13 @@ void HandleHitClickLocked(int hit_idx) {
             ApplyVisualConfigToEngine(next_cfg);
             g_panel.active_custom_slot = -1;
             if (enable_all) {
-                SetStatusBilingualLocked(L"已全部开启核心画质效果",
-                                         L"Enabled all core render effects");
+                SetStatusLocalizedLocked(L"已全部开启核心画质效果",
+                                         L"Enabled all core render effects",
+                                         L"Все основные эффекты включены");
             } else {
-                SetStatusBilingualLocked(L"已全部关闭核心画质效果",
-                                         L"Disabled all core render effects");
+                SetStatusLocalizedLocked(L"已全部关闭核心画质效果",
+                                         L"Disabled all core render effects",
+                                         L"Все основные эффекты отключены");
             }
             break;
         }
@@ -1661,11 +1792,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = TogglePhase3RuntimeEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 材质法线与边缘光",
-                                         L"Enabled: Surface Normals & Rim");
+                SetStatusLocalizedLocked(L"已开启: 材质法线与边缘光",
+                                         L"Enabled: Surface Normals & Rim",
+                                         L"Включено: Нормали и контурный свет");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 材质法线与边缘光",
-                                         L"Disabled: Surface Normals & Rim");
+                SetStatusLocalizedLocked(L"已关闭: 材质法线与边缘光",
+                                         L"Disabled: Surface Normals & Rim",
+                                         L"Отключено: Нормали и контурный свет");
             }
             break;
         }
@@ -1673,11 +1806,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleF11VisualEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 16x 过滤与动态点光",
-                                         L"Enabled: 16x AF & Point Lights");
+                SetStatusLocalizedLocked(L"已开启: 16x 过滤与动态点光",
+                                         L"Enabled: 16x AF & Point Lights",
+                                         L"Включено: 16x AF и точечный свет");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 16x 过滤与动态点光",
-                                         L"Disabled: 16x AF & Point Lights");
+                SetStatusLocalizedLocked(L"已关闭: 16x 过滤与动态点光",
+                                         L"Disabled: 16x AF & Point Lights",
+                                         L"Отключено: 16x AF и точечный свет");
             }
             break;
         }
@@ -1685,11 +1820,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP0RimLitEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 微法线 / 高光 / 自发光",
-                                         L"Enabled: Micro-Normals / Spec / Emissive");
+                SetStatusLocalizedLocked(L"已开启: 微法线 / 高光 / 自发光",
+                                         L"Enabled: Micro-Normals / Spec / Emissive",
+                                         L"Включено: Микронормали / Блик / Свечение");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 微法线 / 高光 / 自发光",
-                                         L"Disabled: Micro-Normals / Spec / Emissive");
+                SetStatusLocalizedLocked(L"已关闭: 微法线 / 高光 / 自发光",
+                                         L"Disabled: Micro-Normals / Spec / Emissive",
+                                         L"Отключено: Микронормали / Блик / Свечение");
             }
             break;
         }
@@ -1697,11 +1834,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleRouteCAoRuntimeEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 环境光遮蔽 (SSAO)",
-                                         L"Enabled: Ambient Occlusion (SSAO)");
+                SetStatusLocalizedLocked(L"已开启: 环境光遮蔽 (SSAO)",
+                                         L"Enabled: Ambient Occlusion (SSAO)",
+                                         L"Включено: Затенение окружения (SSAO)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 环境光遮蔽 (SSAO)",
-                                         L"Disabled: Ambient Occlusion (SSAO)");
+                SetStatusLocalizedLocked(L"已关闭: 环境光遮蔽 (SSAO)",
+                                         L"Disabled: Ambient Occlusion (SSAO)",
+                                         L"Отключено: Затенение окружения (SSAO)");
             }
             break;
         }
@@ -1710,11 +1849,13 @@ void HandleHitClickLocked(int hit_idx) {
             SetRouteCSscsRuntimeEnabled(next);
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 接触阴影 (SSCS)",
-                                         L"Enabled: Contact Shadows (SSCS)");
+                SetStatusLocalizedLocked(L"已开启: 接触阴影 (SSCS)",
+                                         L"Enabled: Contact Shadows (SSCS)",
+                                         L"Включено: Контактные тени (SSCS)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 接触阴影 (SSCS)",
-                                         L"Disabled: Contact Shadows (SSCS)");
+                SetStatusLocalizedLocked(L"已关闭: 接触阴影 (SSCS)",
+                                         L"Disabled: Contact Shadows (SSCS)",
+                                         L"Отключено: Контактные тени (SSCS)");
             }
             break;
         }
@@ -1722,11 +1863,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP1SoftParticlesEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 软粒子平滑",
-                                         L"Enabled: Soft Particles");
+                SetStatusLocalizedLocked(L"已开启: 软粒子平滑",
+                                         L"Enabled: Soft Particles",
+                                         L"Включено: Мягкие частицы");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 软粒子平滑",
-                                         L"Disabled: Soft Particles");
+                SetStatusLocalizedLocked(L"已关闭: 软粒子平滑",
+                                         L"Disabled: Soft Particles",
+                                         L"Отключено: Мягкие частицы");
             }
             break;
         }
@@ -1734,11 +1877,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP2AerialVignetteEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 空气透视与暗角",
-                                         L"Enabled: Aerial Fog & Vignette");
+                SetStatusLocalizedLocked(L"已开启: 空气透视与暗角",
+                                         L"Enabled: Aerial Fog & Vignette",
+                                         L"Включено: Воздушная дымка и виньетка");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 空气透视与暗角",
-                                         L"Disabled: Aerial Fog & Vignette");
+                SetStatusLocalizedLocked(L"已关闭: 空气透视与暗角",
+                                         L"Disabled: Aerial Fog & Vignette",
+                                         L"Отключено: Воздушная дымка и виньетка");
             }
             break;
         }
@@ -1746,11 +1891,13 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP2SsrEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 水面反射 (SSR)",
-                                         L"Enabled: Water Reflections (SSR)");
+                SetStatusLocalizedLocked(L"已开启: 水面反射 (SSR)",
+                                         L"Enabled: Water Reflections (SSR)",
+                                         L"Включено: Отражения воды (SSR)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 水面反射 (SSR)",
-                                         L"Disabled: Water Reflections (SSR)");
+                SetStatusLocalizedLocked(L"已关闭: 水面反射 (SSR)",
+                                         L"Disabled: Water Reflections (SSR)",
+                                         L"Отключено: Отражения воды (SSR)");
             }
             break;
         }
@@ -1758,88 +1905,103 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = TogglePhase3IblWrap();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 昼夜金属反光与柔光",
-                                         L"Enabled: ToD Metal Sheen & Wrap");
+                SetStatusLocalizedLocked(L"已开启: 昼夜金属反光与柔光",
+                                         L"Enabled: ToD Metal Sheen & Wrap",
+                                         L"Включено: Блеск металла и мягкий свет");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 昼夜金属反光与柔光",
-                                         L"Disabled: ToD Metal Sheen & Wrap");
+                SetStatusLocalizedLocked(L"已关闭: 昼夜金属反光与柔光",
+                                         L"Disabled: ToD Metal Sheen & Wrap",
+                                         L"Отключено: Блеск металла и мягкий свет");
             }
             break;
         }
         case HitTargetKind::FilterOff:
             SetP2FilterPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"风格滤镜: 关闭",
-                                     L"Style Filter: Off");
+            SetStatusLocalizedLocked(L"风格滤镜: 关闭",
+                                     L"Style Filter: Off",
+                                     L"Цветовой фильтр: Выкл.");
             break;
         case HitTargetKind::FilterHob:
             SetP2FilterPreset(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"风格滤镜: Hob 明快",
-                                     L"Style Filter: Hob Vibrant");
+            SetStatusLocalizedLocked(L"风格滤镜: Hob 明快",
+                                     L"Style Filter: Hob Vibrant",
+                                     L"Цветовой фильтр: Hob Яркий");
             break;
         case HitTargetKind::FilterDark:
             SetP2FilterPreset(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"风格滤镜: 暗黑胶片",
-                                     L"Style Filter: Dark Film");
+            SetStatusLocalizedLocked(L"风格滤镜: 暗黑胶片",
+                                     L"Style Filter: Dark Film",
+                                     L"Цветовой фильтр: Тёмное кино");
             break;
         case HitTargetKind::LutOff:
             SetP2LutPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色: 关闭",
-                                     L"3D LUT Grading: Off");
+            SetStatusLocalizedLocked(L"3D LUT 调色: 关闭",
+                                     L"3D LUT Grading: Off",
+                                     L"Цветокоррекция 3D LUT: Выкл.");
             break;
         case HitTargetKind::LutTealOrange:
             SetP2LutPreset(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色: 映画暖青",
-                                     L"3D LUT Grading: Teal & Orange");
+            SetStatusLocalizedLocked(L"3D LUT 调色: 映画暖青",
+                                     L"3D LUT Grading: Teal & Orange",
+                                     L"Цветокоррекция 3D LUT: Бирюза-янтарь");
             break;
         case HitTargetKind::LutColdNordic:
             SetP2LutPreset(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色: 冷峻史诗",
-                                     L"3D LUT Grading: Cold Nordic");
+            SetStatusLocalizedLocked(L"3D LUT 调色: 冷峻史诗",
+                                     L"3D LUT Grading: Cold Nordic",
+                                     L"Цветокоррекция 3D LUT: Холодный север");
             break;
         case HitTargetKind::LutCustomCube:
             SetP2LutPreset(3);
             g_panel.active_custom_slot = -1;
             if (IsP2CustomCubeLutLoaded()) {
-                SetStatusBilingualLocked(L"3D LUT 已载入: TL2_CustomLUT.cube",
-                                         L"3D LUT loaded: TL2_CustomLUT.cube");
+                SetStatusLocalizedLocked(L"3D LUT 已载入: TL2_CustomLUT.cube",
+                                         L"3D LUT loaded: TL2_CustomLUT.cube",
+                                         L"3D LUT загружен: TL2_CustomLUT.cube");
             } else {
-                SetStatusBilingualLocked(L"未找到文件: 请放 TL2_CustomLUT.cube 到游戏根目录",
-                                         L"Not found: Place TL2_CustomLUT.cube in game root");
+                SetStatusLocalizedLocked(L"未找到文件: 请放 TL2_CustomLUT.cube 到游戏根目录",
+                                         L"Not found: Place TL2_CustomLUT.cube in game root",
+                                         L"Не найден: поместите TL2_CustomLUT.cube в папку игры");
             }
             break;
         case HitTargetKind::SmaaOff:
             SetSmaaMode(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿: 关闭",
-                                     L"Anti-Aliasing: Off");
+            SetStatusLocalizedLocked(L"抗锯齿: 关闭",
+                                     L"Anti-Aliasing: Off",
+                                     L"Сглаживание: Выкл.");
             break;
         case HitTargetKind::SmaaColor:
             SetSmaaMode(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿: 色彩 (Color)",
-                                     L"Anti-Aliasing: Color");
+            SetStatusLocalizedLocked(L"抗锯齿: 色彩 (Color)",
+                                     L"Anti-Aliasing: Color",
+                                     L"Сглаживание: Цвет (Color)");
             break;
         case HitTargetKind::SmaaDepthColor:
             SetSmaaMode(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿: 深度+色彩 (双检)",
-                                     L"Anti-Aliasing: Depth+Color");
+            SetStatusLocalizedLocked(L"抗锯齿: 深度+色彩 (双检)",
+                                     L"Anti-Aliasing: Depth+Color",
+                                     L"Сглаживание: Глубина + Цвет");
             break;
         case HitTargetKind::ToggleWeatherRain: {
             const bool next = ToggleWeatherRainEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 雨天湿地倒影",
-                                         L"Enabled: Rain & Wet Ground");
+                SetStatusLocalizedLocked(L"已开启: 雨天湿地倒影",
+                                         L"Enabled: Rain & Wet Ground",
+                                         L"Включено: Дождь и мокрая земля");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 雨天湿地倒影",
-                                         L"Disabled: Rain & Wet Ground");
+                SetStatusLocalizedLocked(L"已关闭: 雨天湿地倒影",
+                                         L"Disabled: Rain & Wet Ground",
+                                         L"Отключено: Дождь и мокрая земля");
             }
             break;
         }
@@ -1847,47 +2009,53 @@ void HandleHitClickLocked(int hit_idx) {
             SetTimeOfDayLocked(false);
             SetTimeOfDayHours(-1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"昼夜时间: 自然循环",
-                                     L"Time of Day: Auto");
+            SetStatusLocalizedLocked(L"昼夜时间: 自然循环",
+                                     L"Time of Day: Auto",
+                                     L"Время суток: Авто");
             break;
         }
         case HitTargetKind::TimeDawn: {
             SetTimeOfDayHours(6);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"昼夜时间: 清晨 06:00",
-                                     L"Time of Day: Dawn 06:00");
+            SetStatusLocalizedLocked(L"昼夜时间: 清晨 06:00",
+                                     L"Time of Day: Dawn 06:00",
+                                     L"Время суток: Рассвет 06:00");
             break;
         }
         case HitTargetKind::TimeNoon: {
             SetTimeOfDayHours(12);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"昼夜时间: 正午 12:00",
-                                     L"Time of Day: Noon 12:00");
+            SetStatusLocalizedLocked(L"昼夜时间: 正午 12:00",
+                                     L"Time of Day: Noon 12:00",
+                                     L"Время суток: Полдень 12:00");
             break;
         }
         case HitTargetKind::TimeDusk: {
             SetTimeOfDayHours(18);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"昼夜时间: 黄昏 18:00",
-                                     L"Time of Day: Dusk 18:00");
+            SetStatusLocalizedLocked(L"昼夜时间: 黄昏 18:00",
+                                     L"Time of Day: Dusk 18:00",
+                                     L"Время суток: Закат 18:00");
             break;
         }
         case HitTargetKind::TimeMidnight: {
             SetTimeOfDayHours(24);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"昼夜时间: 午夜 24:00",
-                                     L"Time of Day: Midnight 24:00");
+            SetStatusLocalizedLocked(L"昼夜时间: 午夜 24:00",
+                                     L"Time of Day: Midnight 24:00",
+                                     L"Время суток: Ночь 24:00");
             break;
         }
         case HitTargetKind::InkOff: {
             SetInkPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"手绘描边: 关闭",
-                                     L"Stylized Ink: Off");
+            SetStatusLocalizedLocked(L"手绘描边: 关闭",
+                                     L"Stylized Ink: Off",
+                                     L"Стилизованный контур: Выкл.");
             break;
         }
         case HitTargetKind::InkFine:
@@ -1902,11 +2070,14 @@ void HandleHitClickLocked(int hit_idx) {
             g_panel.active_custom_slot = -1;
             const wchar_t* names_zh[3] = {L"精致细线", L"手绘标准", L"美漫粗墨"};
             const wchar_t* names_en[3] = {L"Fine Ink", L"Hand-Drawn", L"Comic Bold"};
-            wchar_t msg_zh[96] = {};
-            wchar_t msg_en[96] = {};
+            const wchar_t* names_ru[3] = {L"Тонкая тушь", L"Рисованный", L"Жирный комикс"};
+            wchar_t msg_zh[128] = {};
+            wchar_t msg_en[128] = {};
+            wchar_t msg_ru[128] = {};
             swprintf_s(msg_zh, L"手绘描边: %ls", names_zh[p - 1]);
             swprintf_s(msg_en, L"Stylized Ink: %ls", names_en[p - 1]);
-            SetStatusBilingualLocked(msg_zh, msg_en);
+            swprintf_s(msg_ru, L"Стилизованный контур: %ls", names_ru[p - 1]);
+            SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
             break;
         }
         case HitTargetKind::InkTintAdaptive:
@@ -1921,42 +2092,50 @@ void HandleHitClickLocked(int hit_idx) {
             g_panel.active_custom_slot = -1;
             const wchar_t* tints_zh[4] = {L"自适应色", L"暖褐墨", L"冷靛墨", L"暗炭墨"};
             const wchar_t* tints_en[4] = {L"Adaptive", L"Warm Sepia", L"Cool Indigo", L"Charcoal"};
-            wchar_t msg_zh[96] = {};
-            wchar_t msg_en[96] = {};
+            const wchar_t* tints_ru[4] = {L"Адаптивный", L"Тёплая сепия", L"Холодный индиго", L"Угольный"};
+            wchar_t msg_zh[128] = {};
+            wchar_t msg_en[128] = {};
+            wchar_t msg_ru[128] = {};
             swprintf_s(msg_zh, L"墨水色调: %ls", tints_zh[mode]);
             swprintf_s(msg_en, L"Ink Tint: %ls", tints_en[mode]);
-            SetStatusBilingualLocked(msg_zh, msg_en);
+            swprintf_s(msg_ru, L"Оттенок контура: %ls", tints_ru[mode]);
+            SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
             break;
         }
         case HitTargetKind::ToggleCurvDryBrush: {
             const bool next = TogglePhase3Curvature();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 3D 曲率提边",
-                                         L"Enabled: 3D Curvature Edge");
+                SetStatusLocalizedLocked(L"已开启: 3D 曲率提边",
+                                         L"Enabled: 3D Curvature Edge",
+                                         L"Включено: 3D-кривизна граней");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 3D 曲率提边",
-                                         L"Disabled: 3D Curvature Edge");
+                SetStatusLocalizedLocked(L"已关闭: 3D 曲率提边",
+                                         L"Disabled: 3D Curvature Edge",
+                                         L"Отключено: 3D-кривизна граней");
             }
             break;
         }
         case HitTargetKind::BuiltinFullHd:
             ApplyVisualConfigToEngine(MakeBuiltinPreset(0));
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"已应用内置预设: 全开高清",
-                                     L"Applied built-in preset: Full HD+");
+            SetStatusLocalizedLocked(L"已应用内置预设: 全开高清",
+                                     L"Applied built-in preset: Full HD+",
+                                     L"Применён пресет: Полный HD+");
             break;
         case HitTargetKind::BuiltinDarkDungeon:
             ApplyVisualConfigToEngine(MakeBuiltinPreset(1));
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"已应用内置预设: 暗黑地牢",
-                                     L"Applied built-in preset: Dark Dungeon");
+            SetStatusLocalizedLocked(L"已应用内置预设: 暗黑地牢",
+                                     L"Applied built-in preset: Dark Dungeon",
+                                     L"Применён пресет: Тёмное подземелье");
             break;
         case HitTargetKind::BuiltinVanilla:
             ApplyVisualConfigToEngine(MakeBuiltinPreset(2));
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"已应用内置预设: 纯原版",
-                                     L"Applied built-in preset: Vanilla");
+            SetStatusLocalizedLocked(L"已应用内置预设: 纯原版",
+                                     L"Applied built-in preset: Vanilla",
+                                     L"Применён пресет: Оригинал");
             break;
         case HitTargetKind::CustomLoad0:
         case HitTargetKind::CustomLoad1:
@@ -1972,17 +2151,21 @@ void HandleHitClickLocked(int hit_idx) {
             if (g_panel.presets[static_cast<size_t>(slot)].used) {
                 ApplyVisualConfigToEngine(g_panel.presets[static_cast<size_t>(slot)].cfg);
                 g_panel.active_custom_slot = slot;
-                wchar_t msg_zh[64] = {};
-                wchar_t msg_en[64] = {};
+                wchar_t msg_zh[128] = {};
+                wchar_t msg_en[128] = {};
+                wchar_t msg_ru[128] = {};
                 swprintf_s(msg_zh, L"已切换至自定义预设 %d", slot + 1);
                 swprintf_s(msg_en, L"Loaded Custom Slot %d", slot + 1);
-                SetStatusBilingualLocked(msg_zh, msg_en);
+                swprintf_s(msg_ru, L"Загружен пользовательский слот %d", slot + 1);
+                SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
             } else {
-                wchar_t msg_zh[64] = {};
-                wchar_t msg_en[64] = {};
+                wchar_t msg_zh[128] = {};
+                wchar_t msg_en[128] = {};
+                wchar_t msg_ru[128] = {};
                 swprintf_s(msg_zh, L"预设 %d 为空，请先点击右侧 [保存]", slot + 1);
                 swprintf_s(msg_en, L"Slot %d is empty — click [Save] on the right first", slot + 1);
-                SetStatusBilingualLocked(msg_zh, msg_en);
+                swprintf_s(msg_ru, L"Слот %d пуст — сначала нажмите [Сохр.] справа", slot + 1);
+                SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                 g_panel.dirty = true;
                 return;
             }
@@ -2002,11 +2185,13 @@ void HandleHitClickLocked(int hit_idx) {
             g_panel.presets[static_cast<size_t>(slot)].used = true;
             g_panel.presets[static_cast<size_t>(slot)].cfg = CaptureVisualConfigFromEngine();
             g_panel.active_custom_slot = slot;
-            wchar_t msg_zh[64] = {};
-            wchar_t msg_en[64] = {};
+            wchar_t msg_zh[128] = {};
+            wchar_t msg_en[128] = {};
+            wchar_t msg_ru[128] = {};
             swprintf_s(msg_zh, L"已保存当前配置至 预设 %d", slot + 1);
             swprintf_s(msg_en, L"Saved current settings to Slot %d", slot + 1);
-            SetStatusBilingualLocked(msg_zh, msg_en);
+            swprintf_s(msg_ru, L"Текущие настройки сохранены в слот %d", slot + 1);
+            SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
             break;
         }
         case HitTargetKind::CustomClear0:
@@ -2028,11 +2213,13 @@ void HandleHitClickLocked(int hit_idx) {
             if (g_panel.active_custom_slot == slot) {
                 g_panel.active_custom_slot = -1;
             }
-            wchar_t msg_zh[64] = {};
-            wchar_t msg_en[64] = {};
+            wchar_t msg_zh[128] = {};
+            wchar_t msg_en[128] = {};
+            wchar_t msg_ru[128] = {};
             swprintf_s(msg_zh, L"已清空 预设 %d", slot + 1);
             swprintf_s(msg_en, L"Cleared Slot %d", slot + 1);
-            SetStatusBilingualLocked(msg_zh, msg_en);
+            swprintf_s(msg_ru, L"Слот %d очищен", slot + 1);
+            SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
             break;
         }
         default:
@@ -2152,11 +2339,13 @@ LRESULT CALLBACK PanelHookWndProc(
                         SetTimeOfDayHours(h);
                         SetTimeOfDayLocked(true);
                         g_panel.active_custom_slot = -1;
-                        wchar_t msg_zh[64] = {};
-                        wchar_t msg_en[64] = {};
+                        wchar_t msg_zh[128] = {};
+                        wchar_t msg_en[128] = {};
+                        wchar_t msg_ru[128] = {};
                         swprintf_s(msg_zh, L"游戏时间已调节至: %02d:00 (昼夜锁定)", h);
                         swprintf_s(msg_en, L"Game time set to: %02d:00 (Locked)", h);
-                        SetStatusBilingualLocked(msg_zh, msg_en);
+                        swprintf_s(msg_ru, L"Время игры: %02d:00 (зафиксировано)", h);
+                        SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                         g_panel.dirty = true;
                     } else {
                         ApplyEffectStrengthByIndex(g_panel.active_slider_index,
@@ -2173,11 +2362,13 @@ LRESULT CALLBACK PanelHookWndProc(
                         SetTimeOfDayHours(h);
                         SetTimeOfDayLocked(true);
                         g_panel.active_custom_slot = -1;
-                        wchar_t msg_zh[64] = {};
-                        wchar_t msg_en[64] = {};
+                        wchar_t msg_zh[128] = {};
+                        wchar_t msg_en[128] = {};
+                        wchar_t msg_ru[128] = {};
                         swprintf_s(msg_zh, L"游戏时间已锁定为: %02d:00", h);
                         swprintf_s(msg_en, L"Game time locked at: %02d:00", h);
-                        SetStatusBilingualLocked(msg_zh, msg_en);
+                        swprintf_s(msg_ru, L"Время игры зафиксировано: %02d:00", h);
+                        SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                     } else {
                         ApplyEffectStrengthByIndex(g_panel.active_slider_index,
                                                    PctFromTrackXForSlider(g_panel.active_slider_index, local_x));
@@ -2232,11 +2423,13 @@ LRESULT CALLBACK PanelHookWndProc(
                                     SetTimeOfDayHours(h);
                                     SetTimeOfDayLocked(true);
                                     g_panel.active_custom_slot = -1;
-                                    wchar_t msg_zh[64] = {};
-                                    wchar_t msg_en[64] = {};
+                                    wchar_t msg_zh[128] = {};
+                                    wchar_t msg_en[128] = {};
+                                    wchar_t msg_ru[128] = {};
                                     swprintf_s(msg_zh, L"游戏时间已调节至: %02d:00 (昼夜锁定)", h);
                                     swprintf_s(msg_en, L"Game time set to: %02d:00 (Locked)", h);
-                                    SetStatusBilingualLocked(msg_zh, msg_en);
+                                    swprintf_s(msg_ru, L"Время игры: %02d:00 (зафиксировано)", h);
+                                    SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                                     g_panel.dirty = true;
                                 }
                             } else {
@@ -2256,8 +2449,9 @@ LRESULT CALLBACK PanelHookWndProc(
                                 SetTimeOfDayLocked(false);
                                 SetTimeOfDayHours(-1);
                                 g_panel.active_custom_slot = -1;
-                                SetStatusBilingualLocked(L"游戏时间已恢复为: 自然昼夜循环",
-                                                         L"Game time restored to: Auto day/night cycle");
+                                SetStatusLocalizedLocked(L"游戏时间已恢复为: 自然昼夜循环",
+                                                         L"Game time restored to: Auto day/night cycle",
+                                                         L"Время игры: возвращён естественный цикл");
                                 g_panel.dirty = true;
                                 SaveConfigFileLocked(nullptr);
                             }
@@ -2295,11 +2489,13 @@ LRESULT CALLBACK PanelHookWndProc(
                                 SetTimeOfDayHours(next_h);
                                 SetTimeOfDayLocked(true);
                                 g_panel.active_custom_slot = -1;
-                                wchar_t msg_zh[64] = {};
-                                wchar_t msg_en[64] = {};
+                                wchar_t msg_zh[128] = {};
+                                wchar_t msg_en[128] = {};
+                                wchar_t msg_ru[128] = {};
                                 swprintf_s(msg_zh, L"游戏时间已调节至: %02d:00 (昼夜锁定)", next_h);
                                 swprintf_s(msg_en, L"Game time set to: %02d:00 (Locked)", next_h);
-                                SetStatusBilingualLocked(msg_zh, msg_en);
+                                swprintf_s(msg_ru, L"Время игры: %02d:00 (зафиксировано)", next_h);
+                                SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                                 g_panel.dirty = true;
                                 SaveConfigFileLocked(nullptr);
                             }
@@ -2408,15 +2604,10 @@ bool LoadVisualConfigAndPresets(const wchar_t* ini_path_override) {
         return SaveConfigFileLocked(target.c_str());
     }
 
-    const wchar_t* sys_lang_str = (sys_lang == UiLanguage::EnUs) ? L"en" : L"zh";
+    const wchar_t* sys_lang_str = UiLanguageToIniString(sys_lang);
     wchar_t lang_buf[16] = {};
     ::GetPrivateProfileStringW(L"Panel", L"Language", sys_lang_str, lang_buf, 16, target.c_str());
-    if (_wcsicmp(lang_buf, L"en") == 0 || _wcsicmp(lang_buf, L"en-us") == 0 ||
-        _wcsicmp(lang_buf, L"1") == 0) {
-        g_panel.language = UiLanguage::EnUs;
-    } else {
-        g_panel.language = UiLanguage::ZhCn;
-    }
+    g_panel.language = ParseIniUiLanguage(lang_buf);
 
     const VisualConfig loaded_active = LoadVisualConfigFromSection(L"Active", defaults, target.c_str());
     ApplyVisualConfigToEngine(loaded_active);
@@ -2573,13 +2764,20 @@ void ResetConfigPanelStateForTest() {
     g_panel.presets = {};
     g_panel.active_custom_slot = -1;
     g_panel.ini_path.clear();
-    SetStatusBilingualLocked(kDefaultStatusZh, kDefaultStatusEn);
+    SetStatusLocalizedLocked(kDefaultStatusZh, kDefaultStatusEn, kDefaultStatusRu);
     ApplyVisualConfigToEngine(VisualConfig{});
 }
 
 UiLanguage DetectSystemDefaultUiLanguage() {
     const LANGID lang = ::GetUserDefaultUILanguage();
-    return (PRIMARYLANGID(lang) == LANG_CHINESE) ? UiLanguage::ZhCn : UiLanguage::EnUs;
+    const WORD primary = PRIMARYLANGID(lang);
+    if (primary == LANG_CHINESE) {
+        return UiLanguage::ZhCn;
+    }
+    if (primary == LANG_RUSSIAN) {
+        return UiLanguage::RuRu;
+    }
+    return UiLanguage::EnUs;
 }
 
 UiLanguage GetUiLanguage() {
@@ -2589,14 +2787,33 @@ UiLanguage GetUiLanguage() {
 
 void SetUiLanguage(UiLanguage lang) {
     std::lock_guard<std::mutex> lock(g_panel.mutex);
-    g_panel.language = (lang == UiLanguage::EnUs) ? UiLanguage::EnUs : UiLanguage::ZhCn;
+    switch (lang) {
+        case UiLanguage::ZhCn:
+        case UiLanguage::EnUs:
+        case UiLanguage::RuRu:
+            g_panel.language = lang;
+            break;
+        default:
+            g_panel.language = UiLanguage::ZhCn;
+            break;
+    }
     g_panel.dirty = true;
 }
 
 UiLanguage ToggleUiLanguage() {
     std::lock_guard<std::mutex> lock(g_panel.mutex);
-    g_panel.language =
-        (g_panel.language == UiLanguage::ZhCn) ? UiLanguage::EnUs : UiLanguage::ZhCn;
+    switch (g_panel.language) {
+        case UiLanguage::ZhCn:
+            g_panel.language = UiLanguage::EnUs;
+            break;
+        case UiLanguage::EnUs:
+            g_panel.language = UiLanguage::RuRu;
+            break;
+        case UiLanguage::RuRu:
+        default:
+            g_panel.language = UiLanguage::ZhCn;
+            break;
+    }
     g_panel.dirty = true;
     return g_panel.language;
 }

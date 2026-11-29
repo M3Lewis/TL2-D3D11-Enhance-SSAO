@@ -19,7 +19,7 @@ Run [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] to [b]verify, install, update,
 [h2]1. In-Game [F8] Real-Time Graphics Panel[/h2]
 Press [b]F8[/b] anytime in-game to toggle the compact 2-tab floating control panel ([b]F8[/b] or [b]ESC[/b] to close). Every change takes effect on the [b]very next frame[/b] and saves automatically to [u]<GameDir>\TL2_RouteB_Config.ini[/u].
 [list]
-[*][b]Instant Bilingual UI:[/b] Switch between [b]English[/b] and [b]Simplified Chinese[/b] right from the title bar.
+[*][b]Instant Trilingual UI:[/b] Switch between [b]English[/b], [b]Simplified Chinese[/b], and [b]Russian[/b] ([b][中][/b] / [b][EN][/b] / [b][RU][/b]) right from the title bar (auto-detects your Windows UI language on first launch).
 [*][b]Intuitive Slider Controls:[/b] Drag, scroll mouse wheel ([b]±5%[/b], or [b]Shift + Wheel ±10%[/b]), or right-click any slider to reset to default.
 [/list]
 

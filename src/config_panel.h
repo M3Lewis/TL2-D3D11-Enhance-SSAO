@@ -62,6 +62,7 @@ constexpr int kCustomPresetCount = 10;
 enum class UiLanguage : int {
     ZhCn = 0,
     EnUs = 1,
+    RuRu = 2,
 };
 
 struct PresetSlot {

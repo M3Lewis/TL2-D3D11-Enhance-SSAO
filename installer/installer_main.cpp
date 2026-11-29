@@ -207,8 +207,10 @@ constexpr wchar_t kAppVersion[] = L"v1.27";
 constexpr wchar_t kAppBuildDate[] = TL2_SETUP_BUILD_DATE_W;
 constexpr wchar_t kWindowTitleZh[] = L"火炬之光 2 D3D11 画质增强 & SSAO 安装器 v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
 constexpr wchar_t kWindowTitleEn[] = L"Torchlight II D3D11 Graphics & SSAO Setup v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
+constexpr wchar_t kWindowTitleRu[] = L"Установщик Torchlight II D3D11 Graphics & SSAO v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
 constexpr wchar_t kHeaderTitleZh[] = L"D3D11 画质增强 & SSAO 安装器 v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
 constexpr wchar_t kHeaderTitleEn[] = L"D3D11 Graphics & SSAO Setup v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
+constexpr wchar_t kHeaderTitleRu[] = L"D3D11 Графика и SSAO — Установка v1.27 (" TL2_SETUP_BUILD_DATE_W L")";
 
 constexpr wchar_t kBackupDirName[] = L"TL2_DX11_Enhance_Backup";
 constexpr wchar_t kGithubUrl[] = L"https://github.com/M3Lewis";
@@ -221,6 +223,7 @@ constexpr int kCtrlUninstallBtn = 1005;
 constexpr int kCtrlLogEdit = 1006;
 constexpr int kCtrlLangZhBtn = 1007;
 constexpr int kCtrlLangEnBtn = 1008;
+constexpr int kCtrlLangRuBtn = 1009;
 
 constexpr int kUiResLogo = 201;
 constexpr int kUiResMapBg = 202;
@@ -233,6 +236,12 @@ constexpr int kUiResCornerBr = 207;
 constexpr int kBaseWidth = 760;
 constexpr int kBaseHeight = 560;
 
+enum class InstallerLang {
+    Zh = 0,
+    En = 1,
+    Ru = 2,
+};
+
 struct AppUi {
     HWND main_wnd = nullptr;
     HWND path_edit = nullptr;
@@ -242,6 +251,7 @@ struct AppUi {
     HWND uninstall_btn = nullptr;
     HWND lang_zh_btn = nullptr;
     HWND lang_en_btn = nullptr;
+    HWND lang_ru_btn = nullptr;
     HWND log_edit = nullptr;
     HWND hovered_btn = nullptr;
     HFONT ui_font = nullptr;
@@ -254,7 +264,7 @@ struct AppUi {
     float github_x = 0.0f;
     float github_y = 0.0f;
     bool github_hovered = false;
-    bool english = false;
+    InstallerLang lang = InstallerLang::Zh;
     int client_w = kBaseWidth;
     int client_h = kBaseHeight;
     int dpi = 96;
@@ -262,26 +272,53 @@ struct AppUi {
 
 AppUi g_ui{};
 
-bool DetectDefaultEnglish() {
-    const LANGID lang = ::GetUserDefaultUILanguage();
-    return PRIMARYLANGID(lang) != LANG_CHINESE;
+InstallerLang DetectDefaultLang() {
+    const LANGID lid = ::GetUserDefaultUILanguage();
+    const WORD primary = PRIMARYLANGID(lid);
+    if (primary == LANG_CHINESE) {
+        return InstallerLang::Zh;
+    }
+    if (primary == LANG_RUSSIAN) {
+        return InstallerLang::Ru;
+    }
+    return InstallerLang::En;
 }
 
-const wchar_t* T(const wchar_t* zh, const wchar_t* en) {
-    return g_ui.english ? en : zh;
+const wchar_t* T(const wchar_t* zh, const wchar_t* en, const wchar_t* ru) {
+    switch (g_ui.lang) {
+        case InstallerLang::En: return en;
+        case InstallerLang::Ru: return ru;
+        case InstallerLang::Zh:
+        default: return zh;
+    }
 }
+
+struct TriText {
+    std::wstring zh;
+    std::wstring en;
+    std::wstring ru;
+
+    const std::wstring& Pick(InstallerLang lang) const {
+        switch (lang) {
+            case InstallerLang::En: return en;
+            case InstallerLang::Ru: return ru;
+            case InstallerLang::Zh:
+            default: return zh;
+        }
+    }
+};
 
 class Logger {
 public:
     explicit Logger(bool cli_mode) : cli_mode_(cli_mode) {}
 
     void Append(const std::wstring& line) {
-        AppendBi(line, line);
+        AppendTri(line, line, line);
     }
 
-    void AppendBi(const std::wstring& zh, const std::wstring& en) {
-        entries_.push_back({zh, en});
-        const std::wstring& active = g_ui.english ? en : zh;
+    void AppendTri(const std::wstring& zh, const std::wstring& en, const std::wstring& ru) {
+        entries_.push_back({zh, en, ru});
+        const std::wstring& active = entries_.back().Pick(g_ui.lang);
         if (cli_mode_) {
             const int n = ::WideCharToMultiByte(CP_UTF8, 0, active.c_str(), static_cast<int>(active.size()), nullptr, 0, nullptr, nullptr);
             if (n > 0) {
@@ -304,7 +341,7 @@ public:
             if (i > 0) {
                 joined += L"\r\n";
             }
-            joined += g_ui.english ? entries_[i].second : entries_[i].first;
+            joined += entries_[i].Pick(g_ui.lang);
         }
         ::SetWindowTextW(g_ui.log_edit, joined.c_str());
         const int len = ::GetWindowTextLengthW(g_ui.log_edit);
@@ -321,35 +358,31 @@ public:
 
 private:
     bool cli_mode_ = false;
-    std::vector<std::pair<std::wstring, std::wstring>> entries_;
+    std::vector<TriText> entries_;
 };
 
 Logger g_gui_log(false);
 
-std::wstring FormatWin32Error(DWORD err) {
-    wchar_t buf[48]{};
-    std::swprintf(buf, 48, T(L"Win32错误码 %lu", L"Win32 Error %lu"), static_cast<unsigned long>(err));
+std::wstring FormatWin32ErrorLang(DWORD err, InstallerLang lang) {
+    wchar_t buf[64]{};
+    const wchar_t* fmt = L"Win32错误码 %lu";
+    if (lang == InstallerLang::En) {
+        fmt = L"Win32 Error %lu";
+    } else if (lang == InstallerLang::Ru) {
+        fmt = L"Ошибка Win32 %lu";
+    }
+    std::swprintf(buf, 64, fmt, static_cast<unsigned long>(err));
     return buf;
 }
 
-std::wstring FormatWin32ErrorPair(DWORD err, bool english) {
-    wchar_t buf[48]{};
-    std::swprintf(buf, 48, english ? L"Win32 Error %lu" : L"Win32错误码 %lu", static_cast<unsigned long>(err));
-    return buf;
-}
-
-struct BiText {
-    std::wstring zh;
-    std::wstring en;
-};
-
-bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uint32_t* out_image_size, BiText* err_msg) {
+bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uint32_t* out_image_size, TriText* err_msg) {
     const std::wstring fname = PathFilename(file_path);
     std::ifstream ifs(file_path.c_str(), std::ios::binary);
     if (!ifs) {
         if (err_msg) {
             *err_msg = {L"无法打开文件: " + file_path,
-                        L"Failed to open file: " + file_path};
+                        L"Failed to open file: " + file_path,
+                        L"Не удалось открыть файл: " + file_path};
         }
         return false;
     }
@@ -359,7 +392,8 @@ bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uin
     if (!ifs || dos.e_magic != IMAGE_DOS_SIGNATURE) {
         if (err_msg) {
             *err_msg = {L"无效 PE DOS 头: " + fname,
-                        L"Invalid PE DOS header: " + fname};
+                        L"Invalid PE DOS header: " + fname,
+                        L"Некорректный заголовок PE DOS: " + fname};
         }
         return false;
     }
@@ -372,14 +406,16 @@ bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uin
     if (!ifs || pe_sig != IMAGE_NT_SIGNATURE) {
         if (err_msg) {
             *err_msg = {L"无效 PE NT 头: " + fname,
-                        L"Invalid PE NT header: " + fname};
+                        L"Invalid PE NT header: " + fname,
+                        L"Некорректный заголовок PE NT: " + fname};
         }
         return false;
     }
     if (file_hdr.Machine != IMAGE_FILE_MACHINE_AMD64) {
         if (err_msg) {
             *err_msg = {fname + L" 不是 64 位 (x64) 模块，当前插件仅支持 2026 x64 D3D11 版火炬之光 2。",
-                        fname + L" is not a 64-bit (x64) module. Only the 2026 x64 D3D11 Torchlight II release is supported."};
+                        fname + L" is not a 64-bit (x64) module. Only the 2026 x64 D3D11 Torchlight II release is supported.",
+                        fname + L" не является 64-битным (x64) модулем. Поддерживается только сборка Torchlight II x64 D3D11 (2026)."};
         }
         return false;
     }
@@ -389,7 +425,8 @@ bool ReadPeSignature(const std::wstring& file_path, uint32_t* out_timestamp, uin
     if (!ifs || opt_hdr.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
         if (err_msg) {
             *err_msg = {L"无效 PE64 OptionalHeader: " + fname,
-                        L"Invalid PE64 OptionalHeader: " + fname};
+                        L"Invalid PE64 OptionalHeader: " + fname,
+                        L"Некорректный PE64 OptionalHeader: " + fname};
         }
         return false;
     }
@@ -420,12 +457,14 @@ bool IsProcessRunningByName(const wchar_t* exe_name) {
 }
 
 void AppendVersionUpgradeHint(Logger& log) {
-    log.AppendBi(
+    log.AppendTri(
         L"[升级提示] 当前游戏不是 64 位 (x64 D3D11) 版本，请先更新游戏：",
-        L"[Upgrade Required] Your Torchlight II build is not 64-bit (x64 D3D11). Please update your game:");
-    log.AppendBi(
+        L"[Upgrade Required] Your Torchlight II build is not 64-bit (x64 D3D11). Please update your game:",
+        L"[Требуется обновление] Ваша версия Torchlight II не 64-битная (x64 D3D11). Обновите игру:");
+    log.AppendTri(
         L"          可在 Steam 库中右键游戏 →「属性」→「测试版」→ 选择 64 位 / public_beta 分支进行更新。",
-        L"          In Steam: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch.");
+        L"          In Steam: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch.",
+        L"          В Steam: ПКМ по Torchlight II -> Свойства -> Бета-версии -> выберите ветку 64-bit / public_beta.");
 }
 
 bool ValidateGameDirectory(const std::wstring& game_dir, Logger& log, bool* out_version_mismatch = nullptr) {
@@ -433,26 +472,30 @@ bool ValidateGameDirectory(const std::wstring& game_dir, Logger& log, bool* out_
         *out_version_mismatch = false;
     }
     if (game_dir.empty() || !IsDirectoryW(game_dir)) {
-        log.AppendBi(L"[错误] 所选目录不存在: " + game_dir,
-                     L"[Error] Selected directory does not exist: " + game_dir);
+        log.AppendTri(L"[错误] 所选目录不存在: " + game_dir,
+                      L"[Error] Selected directory does not exist: " + game_dir,
+                      L"[Ошибка] Выбранная папка не существует: " + game_dir);
         return false;
     }
 
     const std::wstring exe_path = JoinPath(game_dir, L"Torchlight2.exe");
     if (!PathExistsW(exe_path)) {
-        log.AppendBi(L"[错误] 未找到 Torchlight2.exe，请选择《火炬之光 2》游戏根目录。",
-                     L"[Error] Torchlight2.exe not found. Please select the Torchlight II root directory.");
+        log.AppendTri(L"[错误] 未找到 Torchlight2.exe，请选择《火炬之光 2》游戏根目录。",
+                      L"[Error] Torchlight2.exe not found. Please select the Torchlight II root directory.",
+                      L"[Ошибка] Файл Torchlight2.exe не найден. Выберите корневую папку Torchlight II.");
         return false;
     }
 
     for (const wchar_t* mod_name : kRequiredPeModules) {
         const std::wstring mod_path = JoinPath(game_dir, mod_name);
         if (!PathExistsW(mod_path)) {
-            log.AppendBi(
+            log.AppendTri(
                 std::wstring(L"[错误] 缺少 64 位 D3D11 引擎文件 ") + mod_name +
                     L"（请确认游戏为 64 位 x64 D3D11 版本，而非旧版 32 位 D3D9 客户端）。",
                 std::wstring(L"[Error] Missing 64-bit D3D11 engine file ") + mod_name +
-                    L" (please ensure you are running the 64-bit x64 D3D11 build, not legacy 32-bit D3D9).");
+                    L" (please ensure you are running the 64-bit x64 D3D11 build, not legacy 32-bit D3D9).",
+                std::wstring(L"[Ошибка] Отсутствует 64-битный файл движка D3D11 ") + mod_name +
+                    L" (убедитесь, что установлена 64-битная версия x64 D3D11, а не старая 32-битная D3D9).");
             AppendVersionUpgradeHint(log);
             if (out_version_mismatch) {
                 *out_version_mismatch = true;
@@ -461,9 +504,9 @@ bool ValidateGameDirectory(const std::wstring& game_dir, Logger& log, bool* out_
         }
         uint32_t ts = 0;
         uint32_t img_sz = 0;
-        BiText pe_err;
+        TriText pe_err;
         if (!ReadPeSignature(mod_path, &ts, &img_sz, &pe_err)) {
-            log.AppendBi(L"[错误] " + pe_err.zh, L"[Error] " + pe_err.en);
+            log.AppendTri(L"[错误] " + pe_err.zh, L"[Error] " + pe_err.en, L"[Ошибка] " + pe_err.ru);
             AppendVersionUpgradeHint(log);
             if (out_version_mismatch) {
                 *out_version_mismatch = true;
@@ -472,17 +515,19 @@ bool ValidateGameDirectory(const std::wstring& game_dir, Logger& log, bool* out_
         }
     }
 
-    log.AppendBi(L"[检查通过] 已识别 64 位 (x64 D3D11) 版《火炬之光 2》目录。",
-                 L"[Check OK] Valid 64-bit (x64 D3D11) Torchlight II installation detected.");
+    log.AppendTri(L"[检查通过] 已识别 64 位 (x64 D3D11) 版《火炬之光 2》目录。",
+                  L"[Check OK] Valid 64-bit (x64 D3D11) Torchlight II installation detected.",
+                  L"[Проверка пройдена] Обнаружена 64-битная (x64 D3D11) версия Torchlight II.");
     return true;
 }
 
-bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiText* err_msg) {
+bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, TriText* err_msg) {
     HRSRC res = ::FindResourceW(nullptr, MAKEINTRESOURCEW(resource_id), RT_RCDATA);
     if (!res) {
         if (err_msg) {
             *err_msg = {L"找不到内嵌资源 ID=" + std::to_wstring(resource_id),
-                        L"Embedded resource not found: ID=" + std::to_wstring(resource_id)};
+                        L"Embedded resource not found: ID=" + std::to_wstring(resource_id),
+                        L"Встроенный ресурс не найден: ID=" + std::to_wstring(resource_id)};
         }
         return false;
     }
@@ -490,8 +535,9 @@ bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiTex
     if (!loaded) {
         const DWORD err = ::GetLastError();
         if (err_msg) {
-            *err_msg = {L"加载内嵌资源失败: " + FormatWin32ErrorPair(err, false),
-                        L"Failed to load embedded resource: " + FormatWin32ErrorPair(err, true)};
+            *err_msg = {L"加载内嵌资源失败: " + FormatWin32ErrorLang(err, InstallerLang::Zh),
+                        L"Failed to load embedded resource: " + FormatWin32ErrorLang(err, InstallerLang::En),
+                        L"Не удалось загрузить встроенный ресурс: " + FormatWin32ErrorLang(err, InstallerLang::Ru)};
         }
         return false;
     }
@@ -499,7 +545,9 @@ bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiTex
     const void* data = ::LockResource(loaded);
     if (!data || size == 0) {
         if (err_msg) {
-            *err_msg = {L"锁定内嵌资源数据失败。", L"Failed to lock embedded resource data."};
+            *err_msg = {L"锁定内嵌资源数据失败。",
+                        L"Failed to lock embedded resource data.",
+                        L"Не удалось заблокировать данные встроенного ресурса."};
         }
         return false;
     }
@@ -508,7 +556,8 @@ bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiTex
     if (!parent_dir.empty() && !EnsureDirectoriesW(parent_dir)) {
         if (err_msg) {
             *err_msg = {L"创建目标目录失败: " + parent_dir,
-                        L"Failed to create target folder: " + parent_dir};
+                        L"Failed to create target folder: " + parent_dir,
+                        L"Не удалось создать целевую папку: " + parent_dir};
         }
         return false;
     }
@@ -517,7 +566,8 @@ bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiTex
     if (!ofs) {
         if (err_msg) {
             *err_msg = {L"写入文件失败（请检查目录写入权限或关闭占用程序）: " + dest_path,
-                        L"Failed to write file (check permissions / file locks): " + dest_path};
+                        L"Failed to write file (check permissions / file locks): " + dest_path,
+                        L"Не удалось записать файл (проверьте права доступа / блокировку): " + dest_path};
         }
         return false;
     }
@@ -526,7 +576,8 @@ bool ExtractResourceToFile(int resource_id, const std::wstring& dest_path, BiTex
     if (!ofs) {
         if (err_msg) {
             *err_msg = {L"磁盘写入未完成: " + dest_path,
-                        L"Incomplete disk write: " + dest_path};
+                        L"Incomplete disk write: " + dest_path,
+                        L"Неполная запись на диск: " + dest_path};
         }
         return false;
     }
@@ -541,19 +592,23 @@ bool BackupFileOnce(const std::wstring& game_dir, const std::wstring& rel_path, 
     }
     const std::wstring dst_parent = PathParent(dst);
     if (!dst_parent.empty() && !EnsureDirectoriesW(dst_parent)) {
-        log.AppendBi(L"[错误] 创建备份目录失败: " + dst_parent,
-                     L"[Error] Failed to create backup folder: " + dst_parent);
+        log.AppendTri(L"[错误] 创建备份目录失败: " + dst_parent,
+                      L"[Error] Failed to create backup folder: " + dst_parent,
+                      L"[Ошибка] Не удалось создать папку резервной копии: " + dst_parent);
         return false;
     }
     DWORD copy_err = 0;
     if (!CopyFileWin7W(src, dst, /*overwrite=*/false, &copy_err)) {
-        log.AppendBi(L"[错误] 备份原版文件失败: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, false) + L")",
-                     L"[Error] Failed to back up vanilla file: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, true) + L")");
+        log.AppendTri(
+            L"[错误] 备份原版文件失败: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::Zh) + L")",
+            L"[Error] Failed to back up vanilla file: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::En) + L")",
+            L"[Ошибка] Не удалось сохранить копию оригинала: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::Ru) + L")");
         return false;
     }
     const std::wstring backed_rel = JoinPath(kBackupDirName, rel_path);
-    log.AppendBi(L"[备份] 已保留原版文件 -> " + backed_rel,
-                 L"[Backup] Saved vanilla file -> " + backed_rel);
+    log.AppendTri(L"[备份] 已保留原版文件 -> " + backed_rel,
+                  L"[Backup] Saved vanilla file -> " + backed_rel,
+                  L"[Резервная копия] Сохранён оригинал -> " + backed_rel);
     return true;
 }
 
@@ -577,8 +632,9 @@ bool UpdatePluginConfigFile(const std::wstring& cfg_path, Logger& log) {
     if (PathExistsW(cfg_path)) {
         std::ifstream ifs(cfg_path.c_str(), std::ios::binary);
         if (!ifs) {
-            log.AppendBi(L"[错误] 无法读取配置文件: " + cfg_name,
-                         L"[Error] Failed to read config file: " + cfg_name);
+            log.AppendTri(L"[错误] 无法读取配置文件: " + cfg_name,
+                          L"[Error] Failed to read config file: " + cfg_name,
+                          L"[Ошибка] Не удалось прочитать файл конфигурации: " + cfg_name);
             return false;
         }
         std::string line;
@@ -649,8 +705,9 @@ bool UpdatePluginConfigFile(const std::wstring& cfg_path, Logger& log) {
 
     std::ofstream ofs(cfg_path.c_str(), std::ios::binary | std::ios::trunc);
     if (!ofs) {
-        log.AppendBi(L"[错误] 写入配置文件失败: " + cfg_name,
-                     L"[Error] Failed to write config file: " + cfg_name);
+        log.AppendTri(L"[错误] 写入配置文件失败: " + cfg_name,
+                      L"[Error] Failed to write config file: " + cfg_name,
+                      L"[Ошибка] Не удалось записать файл конфигурации: " + cfg_name);
         return false;
     }
     for (const auto& l : out_lines) {
@@ -658,12 +715,14 @@ bool UpdatePluginConfigFile(const std::wstring& cfg_path, Logger& log) {
     }
     ofs.flush();
     if (!ofs) {
-        log.AppendBi(L"[错误] 配置文件保存失败: " + cfg_name,
-                     L"[Error] Failed to save config file: " + cfg_name);
+        log.AppendTri(L"[错误] 配置文件保存失败: " + cfg_name,
+                      L"[Error] Failed to save config file: " + cfg_name,
+                      L"[Ошибка] Не удалось сохранить файл конфигурации: " + cfg_name);
         return false;
     }
-    log.AppendBi(L"[配置] 已更新 " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)",
-                 L"[Config] Updated " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)");
+    log.AppendTri(L"[配置] 已更新 " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)",
+                  L"[Config] Updated " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)",
+                  L"[Конфигурация] Обновлён " + cfg_name + L" (D3D11 + Plugin_TL2_DX11_Enhance_SSAO)");
     return true;
 }
 
@@ -672,8 +731,9 @@ bool PerformInstall(const std::wstring& game_dir, Logger& log, bool* out_version
         *out_version_mismatch = false;
     }
     if (IsProcessRunningByName(L"Torchlight2.exe")) {
-        log.AppendBi(L"[错误] 检测到 Torchlight2.exe 正在运行，请先退出游戏再安装。",
-                     L"[Error] Torchlight2.exe is currently running. Please exit the game first.");
+        log.AppendTri(L"[错误] 检测到 Torchlight2.exe 正在运行，请先退出游戏再安装。",
+                      L"[Error] Torchlight2.exe is currently running. Please exit the game first.",
+                      L"[Ошибка] Обнаружен запущенный Torchlight2.exe. Сначала закройте игру.");
         return false;
     }
     if (!ValidateGameDirectory(game_dir, log, out_version_mismatch)) {
@@ -691,8 +751,9 @@ bool PerformInstall(const std::wstring& game_dir, Logger& log, bool* out_version
     if (PathExistsW(legacy_dll)) {
         const std::wstring legacy_bak = JoinPath(game_dir, L"Plugin_TL2_RouteB.dll.bak");
         if (::MoveFileExW(legacy_dll.c_str(), legacy_bak.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-            log.AppendBi(L"[清理] 已将旧版 Plugin_TL2_RouteB.dll 备份重命名为 .bak",
-                         L"[Cleanup] Renamed legacy Plugin_TL2_RouteB.dll to .bak");
+            log.AppendTri(L"[清理] 已将旧版 Plugin_TL2_RouteB.dll 备份重命名为 .bak",
+                          L"[Cleanup] Renamed legacy Plugin_TL2_RouteB.dll to .bak",
+                          L"[Очистка] Старый файл Plugin_TL2_RouteB.dll переименован в .bak");
         }
     }
 
@@ -703,12 +764,12 @@ bool PerformInstall(const std::wstring& game_dir, Logger& log, bool* out_version
                 return false;
             }
         }
-        BiText err_msg;
+        TriText err_msg;
         if (!ExtractResourceToFile(item.resource_id, JoinPath(game_dir, rel), &err_msg)) {
-            log.AppendBi(L"[错误] " + err_msg.zh, L"[Error] " + err_msg.en);
+            log.AppendTri(L"[错误] " + err_msg.zh, L"[Error] " + err_msg.en, L"[Ошибка] " + err_msg.ru);
             return false;
         }
-        log.AppendBi(L"[安装] " + rel, L"[Install] " + rel);
+        log.AppendTri(L"[安装] " + rel, L"[Install] " + rel, L"[Установка] " + rel);
     }
 
     if (!UpdatePluginConfigFile(JoinPath(game_dir, L"Plugins.cfg"), log)) {
@@ -722,13 +783,15 @@ bool PerformInstall(const std::wstring& game_dir, Logger& log, bool* out_version
     }
 
     log.Append(L"");
-    log.AppendBi(L"=== 安装完成！===", L"=== Installation Complete! ===");
-    log.AppendBi(
-        L"游戏内热键：按 F8 弹出交互式配置面板 (支持中英切换、10项强度滑块、水面 SSR、3D LUT 及 10 组预设)。",
-        L"In-Game Hotkey: Press F8 to open the live panel (ZH/EN toggle, 10 strength sliders, SSR, 3D LUT & 10 presets).");
-    log.AppendBi(
+    log.AppendTri(L"=== 安装完成！===", L"=== Installation Complete! ===", L"=== Установка завершена! ===");
+    log.AppendTri(
+        L"游戏内热键：按 F8 弹出交互式配置面板 (支持中/英/俄切换、独立强度滑块、水面 SSR、3D LUT 及 10 组预设)。",
+        L"In-Game Hotkey: Press F8 to open the live panel (ZH/EN/RU toggle, strength sliders, SSR, 3D LUT & 10 presets).",
+        L"Горячая клавиша: нажмите F8 в игре для панели настроек (языки ZH/EN/RU, ползунки силы, SSR, 3D LUT и 10 слотов).");
+    log.AppendTri(
         L"外部 3D LUT 用法：将自定义 3D .cube 文件改名为 TL2_CustomLUT.cube 放入游戏根目录（含 Torchlight2.exe），再在 F8 中选择「外部 .cube」（支持运行时热重载）。",
-        L"External 3D LUT: Rename any 3D .cube file to TL2_CustomLUT.cube in your game root (next to Torchlight2.exe), then pick 'Custom .cube' in F8.");
+        L"External 3D LUT: Rename any 3D .cube file to TL2_CustomLUT.cube in your game root (next to Torchlight2.exe), then pick 'Custom .cube' in F8.",
+        L"Внешний 3D LUT: переименуйте любой 3D-файл .cube в TL2_CustomLUT.cube в папке игры (рядом с Torchlight2.exe) и выберите «Свой .cube» в панели F8.");
     return true;
 }
 
@@ -744,31 +807,36 @@ bool RestoreFromBackup(const std::wstring& game_dir, const std::wstring& rel_pat
     }
     DWORD copy_err = 0;
     if (!CopyFileWin7W(bak, dst, /*overwrite=*/true, &copy_err)) {
-        log.AppendBi(L"[错误] 恢复备份失败: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, false) + L")",
-                     L"[Error] Failed to restore backup: " + rel_path + L" (" + FormatWin32ErrorPair(copy_err, true) + L")");
+        log.AppendTri(
+            L"[错误] 恢复备份失败: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::Zh) + L")",
+            L"[Error] Failed to restore backup: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::En) + L")",
+            L"[Ошибка] Не удалось восстановить резервную копию: " + rel_path + L" (" + FormatWin32ErrorLang(copy_err, InstallerLang::Ru) + L")");
         return false;
     }
-    log.AppendBi(L"[恢复] " + rel_path, L"[Restore] " + rel_path);
+    log.AppendTri(L"[恢复] " + rel_path, L"[Restore] " + rel_path, L"[Восстановление] " + rel_path);
     return true;
 }
 
 bool PerformUninstall(const std::wstring& game_dir, Logger& log) {
     if (IsProcessRunningByName(L"Torchlight2.exe")) {
-        log.AppendBi(L"[错误] 检测到 Torchlight2.exe 正在运行，请先退出游戏再卸载。",
-                     L"[Error] Torchlight2.exe is currently running. Please exit the game first.");
+        log.AppendTri(L"[错误] 检测到 Torchlight2.exe 正在运行，请先退出游戏再卸载。",
+                      L"[Error] Torchlight2.exe is currently running. Please exit the game first.",
+                      L"[Ошибка] Обнаружен запущенный Torchlight2.exe. Сначала закройте игру.");
         return false;
     }
     if (game_dir.empty() || !PathExistsW(JoinPath(game_dir, L"Torchlight2.exe"))) {
-        log.AppendBi(L"[错误] 所选目录中未找到 Torchlight2.exe。",
-                     L"[Error] Torchlight2.exe not found in the selected directory.");
+        log.AppendTri(L"[错误] 所选目录中未找到 Torchlight2.exe。",
+                      L"[Error] Torchlight2.exe not found in the selected directory.",
+                      L"[Ошибка] Файл Torchlight2.exe не найден в выбранной папке.");
         return false;
     }
 
     const std::wstring backup_root = JoinPath(game_dir, kBackupDirName);
     if (!PathExistsW(backup_root)) {
-        log.AppendBi(
+        log.AppendTri(
             L"[提示] 未找到备份目录 TL2_DX11_Enhance_Backup，将仅移除插件新增文件（不会修改缺失备份的配置）。",
-            L"[Notice] Backup folder TL2_DX11_Enhance_Backup not found; only added files will be removed.");
+            L"[Notice] Backup folder TL2_DX11_Enhance_Backup not found; only added files will be removed.",
+            L"[Примечание] Папка резервных копий TL2_DX11_Enhance_Backup не найдена; будут удалены только добавленные файлы.");
     }
 
     bool ok = true;
@@ -784,12 +852,13 @@ bool PerformUninstall(const std::wstring& game_dir, Logger& log) {
             if (PathExistsW(dst)) {
                 if (!::DeleteFileW(dst.c_str())) {
                     const DWORD err = ::GetLastError();
-                    log.AppendBi(
-                        L"[错误] 移除文件失败: " + rel + L" (" + FormatWin32ErrorPair(err, false) + L")",
-                        L"[Error] Failed to remove file: " + rel + L" (" + FormatWin32ErrorPair(err, true) + L")");
+                    log.AppendTri(
+                        L"[错误] 移除文件失败: " + rel + L" (" + FormatWin32ErrorLang(err, InstallerLang::Zh) + L")",
+                        L"[Error] Failed to remove file: " + rel + L" (" + FormatWin32ErrorLang(err, InstallerLang::En) + L")",
+                        L"[Ошибка] Не удалось удалить файл: " + rel + L" (" + FormatWin32ErrorLang(err, InstallerLang::Ru) + L")");
                     ok = false;
                 } else {
-                    log.AppendBi(L"[移除] " + rel, L"[Remove] " + rel);
+                    log.AppendTri(L"[移除] " + rel, L"[Remove] " + rel, L"[Удаление] " + rel);
                 }
             }
         }
@@ -797,7 +866,9 @@ bool PerformUninstall(const std::wstring& game_dir, Logger& log) {
 
     if (ok) {
         log.Append(L"");
-        log.AppendBi(L"=== 卸载与原版恢复完成！===", L"=== Uninstall & Vanilla Restore Complete! ===");
+        log.AppendTri(L"=== 卸载与原版恢复完成！===",
+                      L"=== Uninstall & Vanilla Restore Complete! ===",
+                      L"=== Удаление и восстановление оригинала завершены! ===");
     }
     return ok;
 }
@@ -905,7 +976,8 @@ std::wstring BrowseForGameFolder(HWND owner, const std::wstring& initial_dir) {
     dlg->GetOptions(&opts);
     dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM);
     dlg->SetTitle(T(L"请选择《火炬之光 2》(Torchlight II) 安装根目录",
-                    L"Select the Torchlight II Root Installation Folder"));
+                    L"Select the Torchlight II Root Installation Folder",
+                    L"Выберите корневую папку установки Torchlight II"));
 
     if (!initial_dir.empty()) {
         IShellItem* init_item = nullptr;
@@ -1026,12 +1098,12 @@ void AddRoundRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, floa
 
 // Why NOT: do not hardcode L"Microsoft YaHei UI" — Windows 7 lacks that font,
 // and GDI+ FontFamily does not auto-fallback when missing (causing blank text on Win7).
-const wchar_t* PickAvailableFontFaceName(bool english) {
+const wchar_t* PickAvailableFontFaceName(InstallerLang lang) {
     static constexpr const wchar_t* kZhFonts[] = {
         L"Microsoft YaHei UI", L"Microsoft YaHei", L"SimSun", L"Segoe UI", L"Arial", nullptr};
-    static constexpr const wchar_t* kEnFonts[] = {
-        L"Segoe UI", L"Microsoft YaHei UI", L"Microsoft YaHei", L"Tahoma", L"Arial", nullptr};
-    const wchar_t* const* candidates = english ? kEnFonts : kZhFonts;
+    static constexpr const wchar_t* kLatinCyrillicFonts[] = {
+        L"Segoe UI", L"Tahoma", L"Arial", L"Microsoft YaHei UI", L"Microsoft YaHei", nullptr};
+    const wchar_t* const* candidates = (lang == InstallerLang::Zh) ? kZhFonts : kLatinCyrillicFonts;
     for (size_t i = 0; candidates[i] != nullptr; ++i) {
         Gdiplus::FontFamily probe(candidates[i]);
         if (probe.GetLastStatus() == Gdiplus::Ok && probe.IsAvailable()) {
@@ -1041,8 +1113,8 @@ const wchar_t* PickAvailableFontFaceName(bool english) {
     return L"Arial";
 }
 
-std::unique_ptr<Gdiplus::FontFamily> MakeUiFontFamily() {
-    const wchar_t* face = PickAvailableFontFaceName(g_ui.english);
+std::unique_ptr<Gdiplus::FontFamily> MakeUiFontFamilyForLang(InstallerLang lang) {
+    const wchar_t* face = PickAvailableFontFaceName(lang);
     auto ff = std::make_unique<Gdiplus::FontFamily>(face);
     if (ff->GetLastStatus() == Gdiplus::Ok && ff->IsAvailable()) {
         return ff;
@@ -1055,6 +1127,10 @@ std::unique_ptr<Gdiplus::FontFamily> MakeUiFontFamily() {
         }
     }
     return ff;
+}
+
+std::unique_ptr<Gdiplus::FontFamily> MakeUiFontFamily() {
+    return MakeUiFontFamilyForLang(g_ui.lang);
 }
 
 void DrawTextWithShadow(
@@ -1204,11 +1280,11 @@ void BuildBackdropBitmap(HWND hwnd) {
             delete logo_bmp;
         }
 
-        // Header right: Title & complete 2-line subtitle (auto-fit font so title never clips before [中]/[EN])
+        // Header right: Title & complete 2-line subtitle (auto-fit font so title never clips before [中]/[EN]/[RU])
         auto ff_owner = MakeUiFontFamily();
         const Gdiplus::FontFamily* ff = ff_owner.get();
-        const wchar_t* main_title_text = T(kHeaderTitleZh, kHeaderTitleEn);
-        const Gdiplus::RectF title_rect(Sf(220), Sf(22), Sf(414), Sf(28));
+        const wchar_t* main_title_text = T(kHeaderTitleZh, kHeaderTitleEn, kHeaderTitleRu);
+        const Gdiplus::RectF title_rect(Sf(220), Sf(22), Sf(388), Sf(28));
         float chosen_title_px = 19.0f;
         {
             Gdiplus::StringFormat measure_fmt(Gdiplus::StringFormat::GenericTypographic());
@@ -1261,7 +1337,8 @@ void BuildBackdropBitmap(HWND hwnd) {
         DrawTextWithShadow(
             g,
             T(L"内嵌 Plugin_TL2_DX11_Enhance_SSAO.dll 与全套 16 枚 HLSL4 着色器\n支持原版无损备份 · 游戏内按 [F8] 调出交互式画质配置面板",
-              L"Bundles Plugin_TL2_DX11_Enhance_SSAO.dll + 16 HLSL4 Shaders\nLossless vanilla backup · Press [F8] in-game for live settings"),
+              L"Bundles Plugin_TL2_DX11_Enhance_SSAO.dll + 16 HLSL4 Shaders\nLossless vanilla backup · Press [F8] in-game for live settings",
+              L"Включает Plugin_TL2_DX11_Enhance_SSAO.dll + 16 шейдеров HLSL4\nРезервная копия оригинала · Нажмите [F8] в игре для панели настроек"),
             sub_f,
             Gdiplus::RectF(Sf(220), Sf(52), Sf(504), Sf(36)),
             fmt_top_left,
@@ -1273,12 +1350,13 @@ void BuildBackdropBitmap(HWND hwnd) {
             float w;
             const wchar_t* label_zh;
             const wchar_t* label_en;
+            const wchar_t* label_ru;
         };
         const ChipSpec chips[4] = {
-            {180.0f, L"法线凹凸 / 金属高光 / SSCS", L"Normals / Specular / SSCS"},
-            {134.0f, L"屏幕空间软粒子", L"Soft Particles"},
-            {192.0f, L"水面 SSR · 透视 · 3D LUT", L"SSR · Aerial · 3D LUT"},
-            {158.0f, L"F8 实时调节 · 10 槽位", L"F8 Live UI · 10 Slots"},
+            {180.0f, L"法线凹凸 / 金属高光 / SSCS", L"Normals / Specular / SSCS", L"Нормали / Блик / SSCS"},
+            {134.0f, L"屏幕空间软粒子", L"Soft Particles", L"Мягкие частицы"},
+            {192.0f, L"水面 SSR · 透视 · 3D LUT", L"SSR · Aerial · 3D LUT", L"SSR · Дымка · 3D LUT"},
+            {158.0f, L"F8 实时调节 · 10 槽位", L"F8 Live UI · 10 Slots", L"Панель F8 · 10 слотов"},
         };
         float cx = Sf(36);
         const float cy = Sf(96);
@@ -1294,7 +1372,7 @@ void BuildBackdropBitmap(HWND hwnd) {
             g.FillPath(&c_fill, &cp);
             g.DrawPath(&c_pen, &cp);
             DrawTextWithShadow(
-                g, T(chip.label_zh, chip.label_en), chip_f, cr, fmt_center,
+                g, T(chip.label_zh, chip.label_en, chip.label_ru), chip_f, cr, fmt_center,
                 Gdiplus::Color(255, 248, 198, 108), Sf(1.0f));
             cx += cw + gap;
         }
@@ -1321,7 +1399,8 @@ void BuildBackdropBitmap(HWND hwnd) {
         DrawTextWithShadow(
             g,
             T(L"游戏根目录（含 Torchlight2.exe）：",
-              L"Game Root Directory (containing Torchlight2.exe):"),
+              L"Game Root Directory (containing Torchlight2.exe):",
+              L"Корневая папка игры (с файлом Torchlight2.exe):"),
             label_f,
             Gdiplus::RectF(Sf(36), Sf(140), Sf(500), Sf(22)),
             fmt_left,
@@ -1349,7 +1428,8 @@ void BuildBackdropBitmap(HWND hwnd) {
         DrawTextWithShadow(
             g,
             T(L"自动备份原版配置与着色器至 TL2_DX11_Enhance_Backup，随时可无损还原",
-              L"Vanilla configs & shaders auto-backed up to TL2_DX11_Enhance_Backup"),
+              L"Vanilla configs & shaders auto-backed up to TL2_DX11_Enhance_Backup",
+              L"Оригинальные файлы сохраняются в TL2_DX11_Enhance_Backup"),
             foot_f,
             Gdiplus::RectF(Sf(36), Sf(493), Sf(450), Sf(18)),
             fmt_left,
@@ -1358,6 +1438,7 @@ void BuildBackdropBitmap(HWND hwnd) {
         DrawTextWithShadow(
             g,
             T(L"命令行: --check / --install / --uninstall",
+              L"CLI: --check / --install / --uninstall",
               L"CLI: --check / --install / --uninstall"),
             foot_f,
             Gdiplus::RectF(Sf(490), Sf(493), Sf(234), Sf(18)),
@@ -1381,7 +1462,7 @@ void BuildBackdropBitmap(HWND hwnd) {
             fmt_typo.SetFormatFlags(fmt_typo.GetFormatFlags() | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
             fmt_typo.SetHotkeyPrefix(Gdiplus::HotkeyPrefixNone);
 
-            const wchar_t* auth_prefix = T(L"作者: ", L"Author: ");
+            const wchar_t* auth_prefix = T(L"作者: ", L"Author: ", L"Автор: ");
             const wchar_t* auth_name = L"M3Lewis";
             Gdiplus::RectF box_ap;
             Gdiplus::RectF box_an;
@@ -1477,9 +1558,11 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
                               : (hovered ? Gdiplus::Color(255, 50, 18, 22) : Gdiplus::Color(255, 36, 14, 16));
             border_col = hovered ? Gdiplus::Color(255, 212, 104, 104) : Gdiplus::Color(255, 142, 62, 62);
             txt_col = Gdiplus::Color(255, 248, 212, 212);
-        } else if (dis->CtlID == kCtrlLangZhBtn || dis->CtlID == kCtrlLangEnBtn) {
+        } else if (dis->CtlID == kCtrlLangZhBtn || dis->CtlID == kCtrlLangEnBtn || dis->CtlID == kCtrlLangRuBtn) {
             const bool active_lang =
-                (dis->CtlID == kCtrlLangZhBtn) ? (!g_ui.english) : g_ui.english;
+                (dis->CtlID == kCtrlLangZhBtn && g_ui.lang == InstallerLang::Zh) ||
+                (dis->CtlID == kCtrlLangEnBtn && g_ui.lang == InstallerLang::En) ||
+                (dis->CtlID == kCtrlLangRuBtn && g_ui.lang == InstallerLang::Ru);
             if (active_lang) {
                 top_col = Gdiplus::Color(255, 184, 102, 18);
                 bot_col = Gdiplus::Color(255, 112, 56, 10);
@@ -1523,11 +1606,13 @@ void DrawOwnerButton(const DRAWITEMSTRUCT* dis) {
 
         wchar_t text[128]{};
         ::GetWindowTextW(dis->hwndItem, text, 128);
-        auto ff = MakeUiFontFamily();
-        const bool is_lang_btn = (dis->CtlID == kCtrlLangZhBtn || dis->CtlID == kCtrlLangEnBtn);
+        auto ff = (dis->CtlID == kCtrlLangZhBtn) ? MakeUiFontFamilyForLang(InstallerLang::Zh) : MakeUiFontFamily();
+        const bool is_lang_btn =
+            (dis->CtlID == kCtrlLangZhBtn || dis->CtlID == kCtrlLangEnBtn || dis->CtlID == kCtrlLangRuBtn);
         const bool is_active_lang =
-            (dis->CtlID == kCtrlLangZhBtn && !g_ui.english) ||
-            (dis->CtlID == kCtrlLangEnBtn && g_ui.english);
+            (dis->CtlID == kCtrlLangZhBtn && g_ui.lang == InstallerLang::Zh) ||
+            (dis->CtlID == kCtrlLangEnBtn && g_ui.lang == InstallerLang::En) ||
+            (dis->CtlID == kCtrlLangRuBtn && g_ui.lang == InstallerLang::Ru);
         const int weight = (dis->CtlID == kCtrlInstallBtn || is_active_lang)
                                ? Gdiplus::FontStyleBold
                                : Gdiplus::FontStyleRegular;
@@ -1597,17 +1682,49 @@ void TryApplyDarkScrollbar(HWND hwnd) {
     ::FreeLibrary(ux);
 }
 
+void RecreateGdiControlFonts() {
+    const wchar_t* gdi_face = PickAvailableFontFaceName(g_ui.lang);
+    HFONT new_ui = ::CreateFontW(
+        -S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
+    HFONT new_log = ::CreateFontW(
+        -S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
+    HFONT new_btn = ::CreateFontW(
+        -S(14), 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
+
+    if (g_ui.path_edit && new_ui) ApplyFontRecursive(g_ui.path_edit, new_ui);
+    if (g_ui.log_edit && new_log) ApplyFontRecursive(g_ui.log_edit, new_log);
+    if (g_ui.browse_btn && new_ui) ApplyFontRecursive(g_ui.browse_btn, new_ui);
+    if (g_ui.check_btn && new_ui) ApplyFontRecursive(g_ui.check_btn, new_ui);
+    if (g_ui.install_btn && new_btn) ApplyFontRecursive(g_ui.install_btn, new_btn);
+    if (g_ui.uninstall_btn && new_ui) ApplyFontRecursive(g_ui.uninstall_btn, new_ui);
+    if (g_ui.lang_zh_btn && new_ui) ApplyFontRecursive(g_ui.lang_zh_btn, new_ui);
+    if (g_ui.lang_en_btn && new_ui) ApplyFontRecursive(g_ui.lang_en_btn, new_ui);
+    if (g_ui.lang_ru_btn && new_ui) ApplyFontRecursive(g_ui.lang_ru_btn, new_ui);
+
+    if (g_ui.ui_font) ::DeleteObject(g_ui.ui_font);
+    if (g_ui.log_font) ::DeleteObject(g_ui.log_font);
+    if (g_ui.btn_font) ::DeleteObject(g_ui.btn_font);
+    g_ui.ui_font = new_ui;
+    g_ui.log_font = new_log;
+    g_ui.btn_font = new_btn;
+}
+
 void RefreshUiLanguage(HWND hwnd) {
     if (!hwnd) {
         return;
     }
-    ::SetWindowTextW(hwnd, T(kWindowTitleZh, kWindowTitleEn));
+    RecreateGdiControlFonts();
+    ::SetWindowTextW(hwnd, T(kWindowTitleZh, kWindowTitleEn, kWindowTitleRu));
     if (g_ui.lang_zh_btn) ::InvalidateRect(g_ui.lang_zh_btn, nullptr, FALSE);
     if (g_ui.lang_en_btn) ::InvalidateRect(g_ui.lang_en_btn, nullptr, FALSE);
-    if (g_ui.browse_btn) ::SetWindowTextW(g_ui.browse_btn, T(L"浏览...", L"Browse..."));
-    if (g_ui.check_btn) ::SetWindowTextW(g_ui.check_btn, T(L"检测版本兼容性", L"Check Compatibility"));
-    if (g_ui.install_btn) ::SetWindowTextW(g_ui.install_btn, T(L"一键安装 / 升级", L"Install / Upgrade"));
-    if (g_ui.uninstall_btn) ::SetWindowTextW(g_ui.uninstall_btn, T(L"卸载并恢复原版", L"Uninstall & Restore"));
+    if (g_ui.lang_ru_btn) ::InvalidateRect(g_ui.lang_ru_btn, nullptr, FALSE);
+    if (g_ui.browse_btn) ::SetWindowTextW(g_ui.browse_btn, T(L"浏览...", L"Browse...", L"Обзор..."));
+    if (g_ui.check_btn) ::SetWindowTextW(g_ui.check_btn, T(L"检测版本兼容性", L"Check Compatibility", L"Проверить версию"));
+    if (g_ui.install_btn) ::SetWindowTextW(g_ui.install_btn, T(L"一键安装 / 升级", L"Install / Upgrade", L"Установить / Обновить"));
+    if (g_ui.uninstall_btn) ::SetWindowTextW(g_ui.uninstall_btn, T(L"卸载并恢复原版", L"Uninstall & Restore", L"Удалить и восстановить"));
     BuildBackdropBitmap(hwnd);
     g_gui_log.SyncGuiEdit();
     ::InvalidateRect(hwnd, nullptr, FALSE);
@@ -1619,7 +1736,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
             g_ui.main_wnd = hwnd;
             TryApplyDarkTitleBar(hwnd);
 
-            const wchar_t* gdi_face = PickAvailableFontFaceName(g_ui.english);
+            const wchar_t* gdi_face = PickAvailableFontFaceName(g_ui.lang);
             g_ui.ui_font = ::CreateFontW(
                 -S(14), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                 OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, gdi_face);
@@ -1650,12 +1767,13 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 return b;
             };
 
-            g_ui.lang_zh_btn = make_btn(L"中", 640, 24, 40, 24, kCtrlLangZhBtn);
-            g_ui.lang_en_btn = make_btn(L"EN", 684, 24, 40, 24, kCtrlLangEnBtn);
-            g_ui.browse_btn = make_btn(T(L"浏览...", L"Browse..."), 626, 166, 98, 32, kCtrlBrowseBtn);
-            g_ui.check_btn = make_btn(T(L"检测版本兼容性", L"Check Compatibility"), 36, 212, 166, 38, kCtrlCheckBtn);
-            g_ui.install_btn = make_btn(T(L"一键安装 / 升级", L"Install / Upgrade"), 214, 212, 292, 38, kCtrlInstallBtn);
-            g_ui.uninstall_btn = make_btn(T(L"卸载并恢复原版", L"Uninstall & Restore"), 518, 212, 206, 38, kCtrlUninstallBtn);
+            g_ui.lang_zh_btn = make_btn(L"中", 614, 24, 34, 24, kCtrlLangZhBtn);
+            g_ui.lang_en_btn = make_btn(L"EN", 652, 24, 34, 24, kCtrlLangEnBtn);
+            g_ui.lang_ru_btn = make_btn(L"RU", 690, 24, 34, 24, kCtrlLangRuBtn);
+            g_ui.browse_btn = make_btn(T(L"浏览...", L"Browse...", L"Обзор..."), 626, 166, 98, 32, kCtrlBrowseBtn);
+            g_ui.check_btn = make_btn(T(L"检测版本兼容性", L"Check Compatibility", L"Проверить версию"), 36, 212, 166, 38, kCtrlCheckBtn);
+            g_ui.install_btn = make_btn(T(L"一键安装 / 升级", L"Install / Upgrade", L"Установить / Обновить"), 214, 212, 292, 38, kCtrlInstallBtn);
+            g_ui.uninstall_btn = make_btn(T(L"卸载并恢复原版", L"Uninstall & Restore", L"Удалить и восстановить"), 518, 212, 206, 38, kCtrlUninstallBtn);
 
             g_ui.log_edit = ::CreateWindowExW(
                 0, L"EDIT", L"",
@@ -1669,25 +1787,30 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
 
             const std::wstring detected = DetectTorchlight2Directory();
             g_gui_log.Clear();
-            g_gui_log.AppendBi(
+            g_gui_log.AppendTri(
                 std::wstring(L"[版本] ") + kWindowTitleZh,
-                std::wstring(L"[Version] ") + kWindowTitleEn);
+                std::wstring(L"[Version] ") + kWindowTitleEn,
+                std::wstring(L"[Версия] ") + kWindowTitleRu);
             if (!detected.empty()) {
                 ::SetWindowTextW(g_ui.path_edit, detected.c_str());
-                g_gui_log.AppendBi(
+                g_gui_log.AppendTri(
                     L"[自动探测] 已找到游戏目录: " + detected,
-                    L"[Auto-Detect] Found game directory: " + detected);
-                g_gui_log.AppendBi(
+                    L"[Auto-Detect] Found game directory: " + detected,
+                    L"[Автопоиск] Найдена папка игры: " + detected);
+                g_gui_log.AppendTri(
                     L"[提示] 点击上方「一键安装 / 升级」即可覆盖部署最新增强插件与着色器。",
-                    L"[Tip] Click 'Install / Upgrade' above to deploy the latest plugin and shaders.");
+                    L"[Tip] Click 'Install / Upgrade' above to deploy the latest plugin and shaders.",
+                    L"[Совет] Нажмите «Установить / Обновить» выше для установки последней версии плагина и шейдеров.");
             } else {
-                g_gui_log.AppendBi(
+                g_gui_log.AppendTri(
                     L"[提示] 未自动定位游戏目录，请点击“浏览...”选择含 Torchlight2.exe 的文件夹。",
-                    L"[Tip] Game folder not found automatically. Click 'Browse...' to select the folder containing Torchlight2.exe.");
+                    L"[Tip] Game folder not found automatically. Click 'Browse...' to select the folder containing Torchlight2.exe.",
+                    L"[Совет] Папка игры не найдена автоматически. Нажмите «Обзор...» и выберите папку с Torchlight2.exe.");
             }
-            g_gui_log.AppendBi(
+            g_gui_log.AppendTri(
                 L"[外部 LUT] 如需加载第三方 3D .cube 调色，请改名为 TL2_CustomLUT.cube 放入游戏根目录后在 F8 面板启用。",
-                L"[External LUT] To load a custom 3D .cube file, rename it to TL2_CustomLUT.cube in your game root and select 'Custom .cube' in F8.");
+                L"[External LUT] To load a custom 3D .cube file, rename it to TL2_CustomLUT.cube in your game root and select 'Custom .cube' in F8.",
+                L"[Внешний LUT] Чтобы загрузить свой 3D LUT (.cube), переименуйте его в TL2_CustomLUT.cube в корне игры и выберите «Свой .cube» в панели F8.");
             return 0;
         }
         case WM_ERASEBKGND:
@@ -1800,15 +1923,22 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
         case WM_COMMAND: {
             const int ctrl_id = LOWORD(wparam);
             if (ctrl_id == kCtrlLangZhBtn) {
-                if (g_ui.english) {
-                    g_ui.english = false;
+                if (g_ui.lang != InstallerLang::Zh) {
+                    g_ui.lang = InstallerLang::Zh;
                     RefreshUiLanguage(hwnd);
                 }
                 return 0;
             }
             if (ctrl_id == kCtrlLangEnBtn) {
-                if (!g_ui.english) {
-                    g_ui.english = true;
+                if (g_ui.lang != InstallerLang::En) {
+                    g_ui.lang = InstallerLang::En;
+                    RefreshUiLanguage(hwnd);
+                }
+                return 0;
+            }
+            if (ctrl_id == kCtrlLangRuBtn) {
+                if (g_ui.lang != InstallerLang::Ru) {
+                    g_ui.lang = InstallerLang::Ru;
                     RefreshUiLanguage(hwnd);
                 }
                 return 0;
@@ -1817,7 +1947,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 const std::wstring chosen = BrowseForGameFolder(hwnd, GetPathFromEdit());
                 if (!chosen.empty()) {
                     ::SetWindowTextW(g_ui.path_edit, chosen.c_str());
-                    g_gui_log.AppendBi(L"[已选目录] " + chosen, L"[Selected] " + chosen);
+                    g_gui_log.AppendTri(L"[已选目录] " + chosen, L"[Selected] " + chosen, L"[Выбрана папка] " + chosen);
                 }
                 return 0;
             }
@@ -1827,8 +1957,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                     ::MessageBoxW(
                         hwnd,
                         T(L"检测到当前《火炬之光 2》不是 64 位 (x64 D3D11) 兼容版本！\n\n请先将游戏升级至 64 位版本：\n在 Steam 游戏库中右键点击《火炬之光 2》 →「属性」→「测试版」→ 在参与测试下拉框中选择 64 位 / public_beta 分支更新游戏。",
-                          L"Detected Torchlight II installation is not compatible 64-bit (x64 D3D11)!\n\nPlease update the game to the 64-bit version first:\nIn Steam Library: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch to update."),
-                        T(L"需要 64 位版本", L"64-bit Update Required"),
+                          L"Detected Torchlight II installation is not compatible 64-bit (x64 D3D11)!\n\nPlease update the game to the 64-bit version first:\nIn Steam Library: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch to update.",
+                          L"Обнаруженная версия Torchlight II не является 64-битной (x64 D3D11)!\n\nСначала обновите игру до 64-битной версии:\nВ библиотеке Steam: ПКМ по Torchlight II -> Свойства -> Бета-версии -> выберите ветку 64-bit / public_beta."),
+                        T(L"需要 64 位版本", L"64-bit Update Required", L"Требуется 64-битная версия"),
                         MB_OK | MB_ICONWARNING);
                 }
                 return 0;
@@ -1839,15 +1970,18 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 const bool ok = PerformInstall(dir, g_gui_log, &version_mismatch);
                 const wchar_t* err_msg = version_mismatch
                     ? T(L"安装已中止：检测到当前《火炬之光 2》不是 64 位 (x64 D3D11) 兼容版本！\n\n请先将游戏升级至 64 位版本：\n在 Steam 游戏库中右键点击《火炬之光 2》 →「属性」→「测试版」→ 选择 64 位 / public_beta 分支更新游戏。",
-                        L"Installation aborted: Torchlight II installation is not compatible 64-bit (x64 D3D11)!\n\nPlease update the game to the 64-bit version first:\nIn Steam Library: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch to update.")
+                        L"Installation aborted: Torchlight II installation is not compatible 64-bit (x64 D3D11)!\n\nPlease update the game to the 64-bit version first:\nIn Steam Library: Right-click Torchlight II -> Properties -> Betas -> select the 64-bit / public_beta branch to update.",
+                        L"Установка прервана: версия Torchlight II не является 64-битной (x64 D3D11)!\n\nСначала обновите игру до 64-битной версии:\nВ Steam: ПКМ по Torchlight II -> Свойства -> Бета-версии -> выберите ветку 64-bit / public_beta.")
                     : T(L"安装未完成，请查看日志窗口中的错误信息。",
-                        L"Installation incomplete. Please check the error details in the log console.");
+                        L"Installation incomplete. Please check the error details in the log console.",
+                        L"Установка не завершена. Подробности смотрите в окне журнала.");
                 ::MessageBoxW(
                     hwnd,
-                    ok ? T(L"安装成功！\n已自动备份原版配置与着色器。\n\n游戏内按 F8 弹出交互式配置面板：支持中英双语切换、10 项效果独立强度滑块、水面 SSR、3D LUT 调色、全开/全关对比，并保存多达 10 组预设。\n\n外部 .cube 调色说明：\n将自定义 3D .cube 文件重命名为 TL2_CustomLUT.cube 并放入游戏根目录（Torchlight2.exe 同级目录），即可在 F8 面板选择「外部 .cube」加载（支持热重载）。",
-                           L"Installation successful!\nOriginal configs and shaders were backed up automatically.\n\nPress F8 in-game to open the live panel: toggle ZH/EN UI, tune 10 effect strength sliders, switch Water SSR / 3D LUT / Enable-Disable All, and save up to 10 custom presets.\n\nCustom .cube LUT usage:\nRename any 3D .cube file to TL2_CustomLUT.cube inside the game root (next to Torchlight2.exe), then pick 'Custom .cube' in F8 (hot-reload supported).")
+                    ok ? T(L"安装成功！\n已自动备份原版配置与着色器。\n\n游戏内按 F8 弹出交互式配置面板：支持中/英/俄三语切换、独立效果强度滑块、水面 SSR、3D LUT 调色、全开/全关对比，并保存多达 10 组预设。\n\n外部 .cube 调色说明：\n将自定义 3D .cube 文件重命名为 TL2_CustomLUT.cube 并放入游戏根目录（Torchlight2.exe 同级目录），即可在 F8 面板选择「外部 .cube」加载（支持热重载）。",
+                           L"Installation successful!\nOriginal configs and shaders were backed up automatically.\n\nPress F8 in-game to open the live panel: toggle ZH/EN/RU UI, tune effect strength sliders, switch Water SSR / 3D LUT / Enable-Disable All, and save up to 10 custom presets.\n\nCustom .cube LUT usage:\nRename any 3D .cube file to TL2_CustomLUT.cube inside the game root (next to Torchlight2.exe), then pick 'Custom .cube' in F8 (hot-reload supported).",
+                           L"Установка завершена успешно!\nОригинальные файлы и шейдеры сохранены в резервную копию.\n\nНажмите F8 в игре для вызова панели настроек: переключение языков (ZH/EN/RU), ползунки силы эффектов, отражения воды SSR, 3D LUT, быстрое вкл./выкл. и до 10 пользовательских пресетов.\n\nИспользование своего .cube LUT:\nПереименуйте любой 3D-файл .cube в TL2_CustomLUT.cube в корне игры (рядом с Torchlight2.exe) и выберите «Свой .cube» в панели F8 (поддерживается горячая перезагрузка).")
                        : err_msg,
-                    T(kWindowTitleZh, kWindowTitleEn),
+                    T(kWindowTitleZh, kWindowTitleEn, kWindowTitleRu),
                     ok ? (MB_OK | MB_ICONINFORMATION) : (MB_OK | MB_ICONERROR));
                 return 0;
             }
@@ -1855,8 +1989,9 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 if (::MessageBoxW(
                         hwnd,
                         T(L"确定卸载增强插件并恢复原版文件与配置吗？",
-                          L"Uninstall the enhancement mod and restore original vanilla files & configs?"),
-                        T(L"确认卸载", L"Confirm Uninstall"),
+                          L"Uninstall the enhancement mod and restore original vanilla files & configs?",
+                          L"Удалить плагин улучшения графики и восстановить оригинальные файлы и настройки?"),
+                        T(L"确认卸载", L"Confirm Uninstall", L"Подтверждение удаления"),
                         MB_YESNO | MB_ICONQUESTION) != IDYES) {
                     return 0;
                 }
@@ -1864,10 +1999,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) 
                 ::MessageBoxW(
                     hwnd,
                     ok ? T(L"已卸载插件并恢复原版配置！",
-                           L"Plugin removed and original vanilla files restored!")
+                           L"Plugin removed and original vanilla files restored!",
+                           L"Плагин удалён, оригинальные файлы и настройки восстановлены!")
                        : T(L"卸载过程中出现错误，请查看日志窗口。",
-                           L"Errors occurred during uninstall. Please check the log console."),
-                    T(kWindowTitleZh, kWindowTitleEn),
+                           L"Errors occurred during uninstall. Please check the log console.",
+                           L"Во время удаления произошли ошибки. Подробности смотрите в журнале."),
+                    T(kWindowTitleZh, kWindowTitleEn, kWindowTitleRu),
                     ok ? (MB_OK | MB_ICONINFORMATION) : (MB_OK | MB_ICONWARNING));
                 return 0;
             }
@@ -1898,15 +2035,17 @@ int RunCli(int argc, wchar_t** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::wstring arg = argv[i];
         if (arg == L"--lang=en") {
-            g_ui.english = true;
+            g_ui.lang = InstallerLang::En;
         } else if (arg == L"--lang=zh") {
-            g_ui.english = false;
+            g_ui.lang = InstallerLang::Zh;
+        } else if (arg == L"--lang=ru") {
+            g_ui.lang = InstallerLang::Ru;
         } else {
             pos.push_back(arg);
         }
     }
     if (pos.size() < 2) {
-        std::fwprintf(stderr, L"Usage: Setup.exe <--check|--install|--uninstall> <GameDir> [--lang=zh|--lang=en]\n");
+        std::fwprintf(stderr, L"Usage: Setup.exe <--check|--install|--uninstall> <GameDir> [--lang=zh|--lang=en|--lang=ru]\n");
         return 1;
     }
     const std::wstring& cmd = pos[0];
@@ -1930,7 +2069,7 @@ int RunCli(int argc, wchar_t** argv) {
 int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int nCmdShow) {
     ::SetProcessDPIAware();
     ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    g_ui.english = DetectDefaultEnglish();
+    g_ui.lang = DetectDefaultLang();
 
     INITCOMMONCONTROLSEX icc{};
     icc.dwSize = sizeof(icc);
@@ -1986,7 +2125,7 @@ int WINAPI wWinMain(HINSTANCE hinst, HINSTANCE, PWSTR, int nCmdShow) {
     HWND hwnd = ::CreateWindowExW(
         0,
         wc.lpszClassName,
-        T(kWindowTitleZh, kWindowTitleEn),
+        T(kWindowTitleZh, kWindowTitleEn, kWindowTitleRu),
         style,
         win_x,
         win_y,

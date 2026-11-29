@@ -1,7 +1,7 @@
 # Torchlight II D3D11 Graphics & SSAO Enhancement Mod (2026 x64)
 
-> 纯原生 64 位 Direct3D 11 现代管线与 SSAO / SSCS / 水面反射 (SSR) / SMAA / 手绘描边 / 3D 曲率提边 / 3D LUT 光影增强插件与双语安装器。  
-> Native 64-bit Direct3D 11 engine plugin with SSAO, SSCS contact shadows, SSR water reflections, SMAA 1x, stylized silhouette ink, 3D curvature beveling, 3D LUT grading, weather/time control, and in-game F8 configuration panel.
+> 纯原生 64 位 Direct3D 11 现代管线与 SSAO / SSCS / 水面反射 (SSR) / SMAA / 手绘描边 / 3D 曲率提边 / 3D LUT 光影增强插件与中/英/俄三语安装器。  
+> Native 64-bit Direct3D 11 engine plugin with SSAO, SSCS contact shadows, SSR water reflections, SMAA 1x, stylized silhouette ink, 3D curvature beveling, 3D LUT grading, weather/time control, and trilingual (ZH/EN/RU) in-game F8 configuration panel.
 
 - **Author / 作者**: M3Lewis
 - **Steam Workshop / 创意工坊**: [Item ID: 3840921717](https://steamcommunity.com/sharedfiles/filedetails/?id=3840921717)
@@ -39,12 +39,12 @@
    - Press **`[F8]`** in-game anytime to open the compact `600 × 632` 2-tab interactive control panel.
    - **Tab 1 (`Presets & Core`)**: Built-in presets (`Full HD+` / `Dark Dungeon` / `Vanilla`) + **10 custom preset slots** (one-click load, `[Save]`, and `[×]` single-slot clear) right at the top, followed by 9 core render toggles with `0%–200%` sliders.
    - **Tab 2 (`Style · Ink · Weather`)**: Style Filter, 3D LUT, SMAA 1x, Stylized Ink, 3D Curvature Edge, Rain Wetness, and 24h Time-of-Day control.
-   - Instant bilingual `[中]` / `[EN]` UI toggle.
+   - Instant trilingual `[中]` / `[EN]` / `[RU]` UI toggle (auto-detects Chinese, Russian, or English OS language).
 9. **Color Grading & 3D LUT (电影级色彩分级)**:
    - Built-in `Hob Vibrant` (high-saturation magical fantasy) and `Dark Film` (cinematic low-saturation).
    - Place any Adobe 3D `.cube` file named `TL2_CustomLUT.cube` in the game root directory to load external LUTs.
 10. **Lossless Backup & 1-Click Restore (100% 无损安全备份与原版还原)**:
-   - Standalone bilingual installer `TL2_DX11_Enhance_SSAO_Setup.exe` (Windows 7 SP1 / 10 / 11 compatible, dated title bar) automatically backs up vanilla shaders and configs to `TL2_DX11_Enhance_Backup\`.
+   - Standalone trilingual (`ZH`/`EN`/`RU`) installer `TL2_DX11_Enhance_SSAO_Setup.exe` (Windows 7 SP1 / 10 / 11 compatible, dated title bar) automatically backs up vanilla shaders and configs to `TL2_DX11_Enhance_Backup\`.
    - Click "Uninstall & Restore Vanilla" anytime to restore the game to 100% byte-for-byte vanilla state.
 
 ---
@@ -92,7 +92,7 @@ tl2_d3d11_route_b/
 │   ├── hlsl_cbuffer_fastpath.cpp      # Fast-path constant buffer updater
 │   └── route_c_*.h/.cpp               # Backward-compatibility shims for legacy callers
 ├── installer/                         # Standalone Setup Executable Source
-│   ├── installer_main.cpp             # Win32 bilingual setup GUI, PE version checker, backup/restore
+│   ├── installer_main.cpp             # Win32 trilingual (ZH/EN/RU) setup GUI, PE version checker, backup/restore
 │   └── assets/                        # Embedded resources (dialog backgrounds, icons)
 ├── shaders/                           # Modern HLSL 4.0 Shaders & Material Scripts
 │   ├── hlsl4/                         # DiffPass_ps, SkinnedDiff_ps, RimLit_ps, Fxaa_ps, Bloom, SimpleUI

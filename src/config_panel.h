@@ -84,6 +84,7 @@ bool ApplyBuiltinPreset(int builtin_index);
 bool SetAllRenderTogglesEnabled(bool enabled);
 bool SaveCustomPreset(int slot_index);
 bool ApplyCustomPreset(int slot_index);
+bool ClearCustomPreset(int slot_index);
 PresetSlot GetCustomPresetSlot(int slot_index);
 void ResetConfigPanelStateForTest();
 

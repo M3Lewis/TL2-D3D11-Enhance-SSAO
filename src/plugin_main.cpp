@@ -680,6 +680,26 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
         routeb::GetUiLanguage() != routeb::UiLanguage::EnUs) {
         return 8;
     }
+
+    // Verify clearing a single preset slot persists to disk without affecting other slots or active settings.
+    if (!routeb::SaveCustomPreset(0)) {
+        return 18;
+    }
+    if (!routeb::ClearCustomPreset(9) || routeb::ClearCustomPreset(9)) {
+        return 19;
+    }
+    if (routeb::GetCustomPresetSlot(9).used || routeb::ApplyCustomPreset(9) ||
+        !routeb::GetCustomPresetSlot(0).used || !(routeb::CaptureVisualConfigFromEngine() == applied)) {
+        return 20;
+    }
+    routeb::ResetConfigPanelStateForTest();
+    if (!routeb::LoadVisualConfigAndPresets(ini_path)) {
+        return 21;
+    }
+    if (routeb::GetCustomPresetSlot(9).used || !routeb::GetCustomPresetSlot(0).used ||
+        !(routeb::CaptureVisualConfigFromEngine() == applied)) {
+        return 22;
+    }
     if (routeb::ToggleUiLanguage() != routeb::UiLanguage::ZhCn) {
         return 17;
     }

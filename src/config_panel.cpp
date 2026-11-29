@@ -28,18 +28,18 @@
 namespace routeb {
 namespace {
 
-constexpr uint32_t kPanelWidth = 610;
-constexpr uint32_t kPanelHeight = 744;
+constexpr uint32_t kPanelWidth = 600;
+constexpr uint32_t kPanelHeight = 632;
 constexpr float kPanelMargin = 16.0f;
-constexpr int kTitleBarHeight = 42;
+constexpr int kTitleBarHeight = 38;
 constexpr int kPaddingX = 16;
 
-constexpr int kSliderZoneLeft = 408;
-constexpr int kSliderZoneRight = 594;
-constexpr int kSliderTrackLeft = 414;
-constexpr int kSliderTrackRight = 540;
-constexpr int kSliderReadoutLeft = 544;
-constexpr int kSliderReadoutRight = 590;
+constexpr int kSliderZoneLeft = 394;
+constexpr int kSliderZoneRight = 584;
+constexpr int kSliderTrackLeft = 400;
+constexpr int kSliderTrackRight = 526;
+constexpr int kSliderReadoutLeft = 530;
+constexpr int kSliderReadoutRight = 580;
 constexpr int kSliderMaxPct = 200;
 constexpr int kSliderTimeIndex = 100;
 
@@ -111,6 +111,16 @@ enum class HitTargetKind {
     CustomSave7,
     CustomSave8,
     CustomSave9,
+    CustomClear0,
+    CustomClear1,
+    CustomClear2,
+    CustomClear3,
+    CustomClear4,
+    CustomClear5,
+    CustomClear6,
+    CustomClear7,
+    CustomClear8,
+    CustomClear9,
     ResetStrengths,
     Slider0,
     Slider1,
@@ -135,17 +145,17 @@ struct HitZone {
     HitTargetKind kind = HitTargetKind::None;
     const wchar_t* label_zh = L"";
     const wchar_t* label_en = L"";
-    int tab = -1;  // -1=shared chrome, 0=Lighting tab, 1=Stylized Ink & Presets tab
+    int tab = -1;  // -1=shared chrome, 0=Presets & Core tab, 1=Style, Ink & Weather tab
 };
 
-constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC关闭 · 拖动滑块/滚轮调参数 · 右键滑块归位默认";
-constexpr const wchar_t* kDefaultStatusEn = L"F8/ESC Close · Drag/Wheel Adjust · Right-Click Reset";
+constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC 关闭 · 滚轮微调 · 右键滑块重置";
+constexpr const wchar_t* kDefaultStatusEn = L"F8/ESC Close · Wheel Adjust · Right-Click Reset";
 
 struct PanelRuntimeState {
     std::mutex mutex;
     bool open = false;
     bool dirty = true;
-    int active_tab = 0;  // 0=Lighting & Environment, 1=Stylized Ink & Presets
+    int active_tab = 0;  // 0=Presets & Core, 1=Style, Ink & Weather
     bool has_custom_pos = false;
     float pos_x = 80.0f;
     float pos_y = 60.0f;
@@ -264,21 +274,21 @@ constexpr size_t kLightingSliderCount = 12;
 constexpr size_t kEffectSliderCount = 16;
 constexpr std::array<EffectSliderSpec, kEffectSliderCount> kSliderSpecs = {{
     {L"Phase3Strength", L"材质法线与边缘光", L"Surface Normals & Rim", &VisualConfig::phase3_strength, &SetPhase3StrengthPct, &GetPhase3StrengthPct, 0, 200, 100},
-    {L"AfPointStrength", L"动态点光增强", L"Dynamic Point Lights", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct, 0, 200, 100},
-    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Specular", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct, 0, 200, 100},
+    {L"AfPointStrength", L"16x 过滤与动态点光", L"16x AF & Point Lights", &VisualConfig::af_point_strength, &SetF11PointLightStrengthPct, &GetF11PointLightStrengthPct, 0, 200, 100},
+    {L"P0RimLitStrength", L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive", &VisualConfig::p0_rimlit_strength, &SetP0RimLitStrengthPct, &GetP0RimLitStrengthPct, 0, 200, 100},
     {L"AoStrength", L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)", &VisualConfig::ao_strength, &SetRouteCAoStrengthPct, &GetRouteCAoStrengthPct, 0, 200, 100},
-    {L"P0SscsStrength", L"接触阴影 (SSCS) + 冷色调", L"Contact Shadows (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct, 0, 200, 100},
-    {L"P1SoftStrength", L"屏幕空间软粒子", L"Soft Particles", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct, 0, 200, 100},
-    {L"P2AerialStrength", L"空气透视 + 光学暗角", L"Aerial Fog + Vignette", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct, 0, 200, 100},
+    {L"P0SscsStrength", L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)", &VisualConfig::p0_sscs_strength, &SetRouteCSscsStrengthPct, &GetRouteCSscsStrengthPct, 0, 200, 100},
+    {L"P1SoftStrength", L"软粒子平滑", L"Soft Particles", &VisualConfig::p1_soft_strength, &SetP1SoftParticlesStrengthPct, &GetP1SoftParticlesStrengthPct, 0, 200, 100},
+    {L"P2AerialStrength", L"空气透视与暗角", L"Aerial Fog & Vignette", &VisualConfig::p2_aerial_strength, &SetP2AerialVignetteStrengthPct, &GetP2AerialVignetteStrengthPct, 0, 200, 100},
     {L"P2SsrStrength", L"水面反射 (SSR)", L"Water Reflections (SSR)", &VisualConfig::p2_ssr_strength, &SetP2SsrStrengthPct, &GetP2SsrStrengthPct, 0, 200, 100},
-    {L"P2FilterStrength", L"画面风格滤镜", L"Style Filter", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct, 0, 200, 100},
-    {L"P2LutStrength", L"3D LUT 电影调色", L"3D LUT Grading", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct, 0, 200, 100},
-    {L"WeatherRainStrength", L"雨天湿地反射", L"Rain & Wet Ground", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct, 0, 200, 100},
-    {L"N5IblWrapStrength", L"昼夜IBL反光与柔光", L"ToD IBL & Cloth Wrap", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct, 0, 200, 100},
-    {L"InkSilhouettePct", L"外轮廓墨线强度 (实体剪影)", L"Silhouette Ink (Entity Outline)", &VisualConfig::ink_silhouette_pct, &SetInkSilhouettePct, &GetInkSilhouettePct, 0, 100, 100},
-    {L"InkWeightPct", L"笔触粗细与灵敏度 (细笔 ↔ 粗墨)", L"Stroke Weight & Sensitivity", &VisualConfig::ink_weight_pct, &SetInkWeightPct, &GetInkWeightPct, 50, 200, 200},
-    {L"CurvHighlightPct", L"凸棱干刷提亮强度", L"Convex Dry-Brush Highlight", &VisualConfig::curv_highlight_pct, &SetPhase3CurvHighlightPct, &GetPhase3CurvHighlightPct, 0, 200, 100},
-    {L"CurvCrevicePct", L"微凹槽阴影压暗深度 (甲片接缝 · 折角)", L"Concave Crevice Darkening (Seams & Corners)", &VisualConfig::curv_crevice_pct, &SetPhase3CurvCrevicePct, &GetPhase3CurvCrevicePct, 0, 200, 100},
+    {L"P2FilterStrength", L"风格滤镜", L"Style Filter", &VisualConfig::p2_filter_strength, &SetP2FilterStrengthPct, &GetP2FilterStrengthPct, 0, 200, 100},
+    {L"P2LutStrength", L"3D LUT 调色", L"3D LUT Grading", &VisualConfig::p2_lut_strength, &SetP2LutStrengthPct, &GetP2LutStrengthPct, 0, 200, 100},
+    {L"WeatherRainStrength", L"雨天湿地倒影", L"Rain & Wet Ground", &VisualConfig::weather_rain_strength, &SetWeatherRainStrengthPct, &GetWeatherRainStrengthPct, 0, 200, 100},
+    {L"N5IblWrapStrength", L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap", &VisualConfig::n5_ibl_wrap_strength, &SetPhase3IblWrapStrengthPct, &GetPhase3IblWrapStrengthPct, 0, 200, 100},
+    {L"InkSilhouettePct", L"轮廓强度", L"Outline Strength", &VisualConfig::ink_silhouette_pct, &SetInkSilhouettePct, &GetInkSilhouettePct, 0, 100, 100},
+    {L"InkWeightPct", L"笔触粗细", L"Stroke Weight", &VisualConfig::ink_weight_pct, &SetInkWeightPct, &GetInkWeightPct, 50, 200, 200},
+    {L"CurvHighlightPct", L"凸棱提亮与高光抗闪", L"Convex Bevel & Spec AA", &VisualConfig::curv_highlight_pct, &SetPhase3CurvHighlightPct, &GetPhase3CurvHighlightPct, 0, 200, 100},
+    {L"CurvCrevicePct", L"凹槽阴影压暗", L"Crevice Darkening", &VisualConfig::curv_crevice_pct, &SetPhase3CurvCrevicePct, &GetPhase3CurvCrevicePct, 0, 200, 100},
 }};
 
 constexpr std::array<int, 9> kSection1SliderIndices = {0, 1, 2, 11, 3, 4, 5, 6, 7};
@@ -441,8 +451,13 @@ bool SaveConfigFileLocked(const wchar_t* path_override) {
     for (int i = 0; i < kCustomPresetCount; ++i) {
         wchar_t sec[32] = {};
         swprintf_s(sec, L"Preset%d", i + 1);
-        WriteIniInt(sec, L"Used", g_panel.presets[static_cast<size_t>(i)].used ? 1 : 0, target.c_str());
-        SaveVisualConfigToSection(sec, g_panel.presets[static_cast<size_t>(i)].cfg, target.c_str());
+        if (g_panel.presets[static_cast<size_t>(i)].used) {
+            WriteIniInt(sec, L"Used", 1, target.c_str());
+            SaveVisualConfigToSection(sec, g_panel.presets[static_cast<size_t>(i)].cfg, target.c_str());
+        } else {
+            ::WritePrivateProfileStringW(sec, nullptr, nullptr, target.c_str());
+            WriteIniInt(sec, L"Used", 0, target.c_str());
+        }
     }
     return true;
 }
@@ -487,211 +502,217 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, bool english) {
 
 std::vector<HitZone> BuildHitZones() {
     std::vector<HitZone> zones;
-    zones.reserve(96);
+    zones.reserve(112);
 
     // Shared Chrome (tab = -1): Close [X], [中], [EN], TitleDrag, Top 2 Tabs
-    zones.push_back({RECT{static_cast<LONG>(kPanelWidth - 38), 7,
-                          static_cast<LONG>(kPanelWidth - 10), 35},
+    zones.push_back({RECT{static_cast<LONG>(kPanelWidth - 38), 6,
+                          static_cast<LONG>(kPanelWidth - 10), 32},
                      HitTargetKind::CloseButton, L"×", L"×", -1});
-    zones.push_back({RECT{484, 9, 522, 33}, HitTargetKind::LangZh, L"中", L"中", -1});
-    zones.push_back({RECT{526, 9, 564, 33}, HitTargetKind::LangEn, L"EN", L"EN", -1});
+    zones.push_back({RECT{474, 7, 512, 31}, HitTargetKind::LangZh, L"中", L"中", -1});
+    zones.push_back({RECT{516, 7, 554, 31}, HitTargetKind::LangEn, L"EN", L"EN", -1});
     zones.push_back({RECT{0, 0, static_cast<LONG>(kPanelWidth), kTitleBarHeight},
                      HitTargetKind::TitleDrag, L"", L"", -1});
 
-    // Top 2-Tab Navigation Bar (y = 46..76)
-    zones.push_back({RECT{kPaddingX, 46, 300, 76},
+    // Top 2-Tab Navigation Bar (y = 44..72, content width 568 = 280 + 8 + 280)
+    zones.push_back({RECT{kPaddingX, 44, 296, 72},
                      HitTargetKind::TabLighting,
-                     L"1. 光影 · 滤镜 · 天气", L"1. Lighting · Filter · Weather", -1});
-    zones.push_back({RECT{310, 46, 594, 76},
+                     L"1. 预设 · 核心画质", L"1. Presets & Core", -1});
+    zones.push_back({RECT{304, 44, 584, 72},
                      HitTargetKind::TabInkPresets,
-                     L"2. 手绘描边 · 提边 · 预设", L"2. Ink · Dry-Brush · Presets", -1});
+                     L"2. 调色 · 描边 · 天气", L"2. Style · Ink · Weather", -1});
 
-    // ==================== TAB 0: Lighting, Filter, LUT, SMAA, Weather ====================
-    zones.push_back({RECT{332, 84, 420, 103}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%", 0});
-    zones.push_back({RECT{428, 84, 508, 103}, HitTargetKind::ToggleAllOn, L"全部开启", L"Enable All", 0});
-    zones.push_back({RECT{514, 84, 594, 103}, HitTargetKind::ToggleAllOff, L"全部关闭", L"Disable All", 0});
+    // Common horizontal grid metrics inside x = 16..584 (568 px)
+    const int pill3_w = 184;
+    const int pill3_gap = 8;
+    const int pill4_w = 136;
+    const int pill4_gap = 8;
+
+    // ==================== TAB 0: Presets & Core Render Toggles ====================
+    // Section 1: Built-in Presets (y = 104..130)
+    int y = 104;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 26},
+                     HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+", 0});
+    zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
+                          kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 26},
+                     HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon", 0});
+    zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
+                          kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 26},
+                     HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla", 0});
+
+    // Section 2: 10 Custom Presets (2 columns x 5 rows, y = 162..298)
+    const int base_y = 162;
+    const int col_w = 280;
+    const int col_gap = 8;
+    const int clear_w = 24;
+    const int save_w = 40;
+    const int btn_gap = 3;
+    const int load_w = col_w - save_w - clear_w - 2 * btn_gap;
+    for (int i = 0; i < kCustomPresetCount; ++i) {
+        const int col = i % 2;
+        const int row = i / 2;
+        const int cx = kPaddingX + col * (col_w + col_gap);
+        const int ry = base_y + row * 28;
+        const auto load_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i);
+        const auto save_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i);
+        const auto clear_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomClear0) + i);
+        const int save_x = cx + load_w + btn_gap;
+        const int clear_x = save_x + save_w + btn_gap;
+        zones.push_back({RECT{cx, ry, cx + load_w, ry + 24}, load_kind, L"", L"", 0});
+        zones.push_back({RECT{save_x, ry, save_x + save_w, ry + 24}, save_kind, L"保存", L"Save", 0});
+        zones.push_back({RECT{clear_x, ry, cx + col_w, ry + 24}, clear_kind, L"×", L"×", 0});
+    }
+
+    // Section 3: Core Render Toggles (header actions y = 306..325, 9 rows y = 333..591)
+    zones.push_back({RECT{358, 306, 442, 325}, HitTargetKind::ResetStrengths, L"强度归位", L"Reset 100%", 0});
+    zones.push_back({RECT{448, 306, 513, 325}, HitTargetKind::ToggleAllOn, L"全开", L"All On", 0});
+    zones.push_back({RECT{519, 306, 584, 325}, HitTargetKind::ToggleAllOff, L"全关", L"All Off", 0});
 
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
     } kToggles[9] = {
-        {HitTargetKind::TogglePhase3, L"材质法线细节与边缘光增强", L"Surface Normals & Rim Lighting"},
-        {HitTargetKind::ToggleAfPoint, L"16x 各向异性过滤 + 动态点光增强", L"16x Anisotropic Filter + Point Lights"},
-        {HitTargetKind::ToggleP0RimLit, L"微法线细节 / 金属高光 / 纹理自发光", L"Micro-Normals / Specular / Emissive"},
-        {HitTargetKind::TogglePhase3IblWrap, L"昼夜解析 IBL 金属反光 + 人物柔光 [N5]", L"ToD Analytical IBL Sheen & Wrap [N5]"},
-        {HitTargetKind::ToggleAo, L"屏幕空间环境光遮蔽 (SSAO)", L"Screen-Space Ambient Occlusion (SSAO)"},
-        {HitTargetKind::ToggleP0Sscs, L"全分辨率接触阴影 (SSCS) + 冷色调曲线", L"Contact Shadows (SSCS) + Cool Tone"},
-        {HitTargetKind::ToggleP1SoftParticles, L"屏幕空间软粒子 (消除火焰/光晕硬切线)", L"Soft Particles (Smooth Glow Edges)"},
-        {HitTargetKind::ToggleP2AerialVignette, L"深度空气透视 + 光学暗角 (纵深聚焦)", L"Aerial Perspective + Optical Vignette"},
-        {HitTargetKind::ToggleP2Ssr, L"局部水面/湿地屏幕空间反射 (SSR)", L"Water / Puddle Reflections (SSR)"},
+        {HitTargetKind::TogglePhase3, L"材质法线与边缘光", L"Surface Normals & Rim"},
+        {HitTargetKind::ToggleAfPoint, L"16x 过滤与动态点光", L"16x AF & Point Lights"},
+        {HitTargetKind::ToggleP0RimLit, L"微法线 / 高光 / 自发光", L"Micro-Normals / Spec / Emissive"},
+        {HitTargetKind::TogglePhase3IblWrap, L"昼夜金属反光与柔光", L"ToD Metal Sheen & Wrap"},
+        {HitTargetKind::ToggleAo, L"环境光遮蔽 (SSAO)", L"Ambient Occlusion (SSAO)"},
+        {HitTargetKind::ToggleP0Sscs, L"接触阴影 (SSCS)", L"Contact Shadows (SSCS)"},
+        {HitTargetKind::ToggleP1SoftParticles, L"软粒子平滑", L"Soft Particles"},
+        {HitTargetKind::ToggleP2AerialVignette, L"空气透视与暗角", L"Aerial Fog & Vignette"},
+        {HitTargetKind::ToggleP2Ssr, L"水面反射 (SSR)", L"Water Reflections (SSR)"},
     };
-    int y = 110;
+    y = 333;
     for (int i = 0; i < 9; ++i) {
-        zones.push_back({RECT{kPaddingX, y, kSliderZoneLeft - 4, y + 27},
+        zones.push_back({RECT{kPaddingX, y, kSliderZoneLeft - 4, y + 26},
                          kToggles[i].kind, kToggles[i].label_zh, kToggles[i].label_en, 0});
         const int slider_idx = kSection1SliderIndices[static_cast<size_t>(i)];
         const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider0) + slider_idx);
-        zones.push_back({RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 27}, s_kind, L"", L"", 0});
-        y += 30;
+        zones.push_back({RECT{kSliderZoneLeft, y, kSliderZoneRight, y + 26}, s_kind, L"", L"", 0});
+        y += 29;
     }
 
-    // Section 2: Style Filter (3 pills + Slider8)
-    const int pill_w = 186;
-    const int pill_gap = 10;
-    zones.push_back({RECT{kSliderZoneLeft, 384, kSliderZoneRight, 406}, HitTargetKind::Slider8, L"", L"", 0});
-    y = 412;
-    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
-                     HitTargetKind::FilterOff, L"关闭滤镜", L"Filter Off", 0});
-    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
-                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
-                     HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant", 0});
-    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
-                     HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film", 0});
+    // ==================== TAB 1: Style Filter, LUT, SMAA, Ink, Curvature, Weather ====================
+    // Section 1: Style Filter (Slider8 y = 76..98, 3 pills y = 104..129)
+    zones.push_back({RECT{kSliderZoneLeft, 76, kSliderZoneRight, 98}, HitTargetKind::Slider8, L"", L"", 1});
+    y = 104;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 25},
+                     HitTargetKind::FilterOff, L"关闭", L"Off", 1});
+    zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
+                          kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 25},
+                     HitTargetKind::FilterHob, L"Hob 明快", L"Hob Vibrant", 1});
+    zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
+                          kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 25},
+                     HitTargetKind::FilterDark, L"暗黑胶片", L"Dark Film", 1});
 
-    // Section 3: 3D LUT Color Grading (4 pills + Slider9)
-    zones.push_back({RECT{kSliderZoneLeft, 446, kSliderZoneRight, 468}, HitTargetKind::Slider9, L"", L"", 0});
-    y = 474;
-    const int lut_w = 138;
-    const int lut_gap = 8;
+    // Section 2: 3D LUT Color Grading (Slider9 y = 134..156, 4 pills y = 162..187)
+    zones.push_back({RECT{kSliderZoneLeft, 134, kSliderZoneRight, 156}, HitTargetKind::Slider9, L"", L"", 1});
+    y = 162;
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
     } kLuts[4] = {
-        {HitTargetKind::LutOff, L"关闭调色", L"LUT Off"},
+        {HitTargetKind::LutOff, L"关闭", L"Off"},
         {HitTargetKind::LutTealOrange, L"映画暖青", L"Teal & Orange"},
         {HitTargetKind::LutColdNordic, L"冷峻史诗", L"Cold Nordic"},
         {HitTargetKind::LutCustomCube, L"外部 .cube", L"Custom .cube"},
     };
     for (int i = 0; i < 4; ++i) {
-        const int lx = kPaddingX + i * (lut_w + lut_gap);
-        zones.push_back({RECT{lx, y, lx + lut_w, y + 28}, kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en, 0});
+        const int lx = kPaddingX + i * (pill4_w + pill4_gap);
+        zones.push_back({RECT{lx, y, lx + pill4_w, y + 25}, kLuts[i].kind, kLuts[i].label_zh, kLuts[i].label_en, 1});
     }
 
-    // Section 4: SMAA 1x Anti-Aliasing (3 pills)
-    y = 536;
-    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 28},
-                     HitTargetKind::SmaaOff, L"关闭抗锯齿", L"SMAA Off", 0});
-    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
-                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 28},
-                     HitTargetKind::SmaaColor, L"Color (色彩)", L"Color (Fast)", 0});
-    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 28},
-                     HitTargetKind::SmaaDepthColor, L"Depth+Color (双检)", L"Depth+Color (Ultra)", 0});
+    // Section 3: SMAA Anti-Aliasing (3 pills y = 220..245)
+    y = 220;
+    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill3_w, y + 25},
+                     HitTargetKind::SmaaOff, L"关闭", L"Off", 1});
+    zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), y,
+                          kPaddingX + (pill3_w + pill3_gap) + pill3_w, y + 25},
+                     HitTargetKind::SmaaColor, L"色彩 (Color)", L"Color", 1});
+    zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), y,
+                          kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, y + 25},
+                     HitTargetKind::SmaaDepthColor, L"深度+色彩 (双检)", L"Depth+Color", 1});
 
-    // Section 5: Weather & Time of Day
-    zones.push_back({RECT{kPaddingX, 598, kSliderZoneLeft - 4, 598 + 27},
-                     HitTargetKind::ToggleWeatherRain,
-                     L"雨天湿地倒影 (地面动态水坑与波纹)",
-                     L"Rain & Wet Ground (Puddles & Ripples)", 0});
-    zones.push_back({RECT{kSliderZoneLeft, 598, kSliderZoneRight, 598 + 27},
-                     HitTargetKind::Slider10, L"", L"", 0});
-    zones.push_back({RECT{kSliderZoneLeft, 628, kSliderZoneRight, 628 + 27},
-                     HitTargetKind::SliderTime, L"", L"", 0});
-
-    const int five_pill_w = 110;
-    const int five_pill_gap = 7;
-    const struct {
-        HitTargetKind kind;
-        const wchar_t* label_zh;
-        const wchar_t* label_en;
-    } kTimePills[5] = {
-        {HitTargetKind::TimeAuto, L"自然昼夜", L"Auto Time"},
-        {HitTargetKind::TimeDawn, L"清晨 06:00", L"Dawn 06:00"},
-        {HitTargetKind::TimeNoon, L"正午 12:00", L"Noon 12:00"},
-        {HitTargetKind::TimeDusk, L"黄昏 18:00", L"Dusk 18:00"},
-        {HitTargetKind::TimeMidnight, L"午夜 24:00", L"Midnight 24:00"},
-    };
-    for (int i = 0; i < 5; ++i) {
-        const int px = kPaddingX + i * (five_pill_w + five_pill_gap);
-        zones.push_back({RECT{px, 660, px + five_pill_w, 660 + 26},
-                         kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, 0});
-    }
-
-    // ==================== TAB 1: Stylized Ink, 3D Curvature Dry-Brush & Presets ====================
-    // Section A: Direction A Silhouette Ink (Row 1: 4 Mode Pills, y = 108..134)
+    // Section 4: Stylized Ink (4 Mode pills y = 278..302, 4 Tint pills y = 307..331, 2 Sliders y = 336..390)
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
     } kInkModes[4] = {
-        {HitTargetKind::InkOff, L"关闭描边", L"Ink Off"},
+        {HitTargetKind::InkOff, L"关闭", L"Off"},
         {HitTargetKind::InkFine, L"精致细线", L"Fine Ink"},
         {HitTargetKind::InkStandard, L"手绘标准", L"Hand-Drawn"},
         {HitTargetKind::InkComicBold, L"美漫粗墨", L"Comic Bold"},
     };
     for (int i = 0; i < 4; ++i) {
-        const int lx = kPaddingX + i * (lut_w + lut_gap);
-        zones.push_back({RECT{lx, 108, lx + lut_w, 134},
+        const int lx = kPaddingX + i * (pill4_w + pill4_gap);
+        zones.push_back({RECT{lx, 278, lx + pill4_w, 302},
                          kInkModes[i].kind, kInkModes[i].label_zh, kInkModes[i].label_en, 1});
     }
 
-    // Row 2: 4 Ink Tint Pills (y = 140..165)
     const struct {
         HitTargetKind kind;
         const wchar_t* label_zh;
         const wchar_t* label_en;
     } kInkTints[4] = {
-        {HitTargetKind::InkTintAdaptive, L"自适应地图色", L"Adaptive Map"},
-        {HitTargetKind::InkTintWarm, L"暖褐手绘墨", L"Warm Sepia"},
-        {HitTargetKind::InkTintCool, L"冷靛墨水", L"Cool Indigo"},
-        {HitTargetKind::InkTintCharcoal, L"暗黑炭墨", L"Charcoal"},
+        {HitTargetKind::InkTintAdaptive, L"自适应色", L"Adaptive"},
+        {HitTargetKind::InkTintWarm, L"暖褐墨", L"Warm Sepia"},
+        {HitTargetKind::InkTintCool, L"冷靛墨", L"Cool Indigo"},
+        {HitTargetKind::InkTintCharcoal, L"暗炭墨", L"Charcoal"},
     };
     for (int i = 0; i < 4; ++i) {
-        const int lx = kPaddingX + i * (lut_w + lut_gap);
-        zones.push_back({RECT{lx, 140, lx + lut_w, 165},
+        const int lx = kPaddingX + i * (pill4_w + pill4_gap);
+        zones.push_back({RECT{lx, 307, lx + pill4_w, 331},
                          kInkTints[i].kind, kInkTints[i].label_zh, kInkTints[i].label_en, 1});
     }
 
-    // Rows 3..4: 2 Independent Ink Sliders (Slider12..Slider13, y = 171..225)
     for (int i = 0; i < 2; ++i) {
-        const int ry = 171 + i * 29;
+        const int ry = 336 + i * 29;
         const auto s_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i);
         const auto& spec = kSliderSpecs[kLightingSliderCount + static_cast<size_t>(i)];
         zones.push_back({RECT{kPaddingX, ry, kSliderZoneRight, ry + 25},
                          s_kind, spec.label_zh, spec.label_en, 1});
     }
 
-    // Section B: Direction B 3D Geometric Curvature Dry-Brush & Specular AA (y = 258..314)
-    zones.push_back({RECT{kPaddingX, 258, kSliderZoneLeft - 4, 284},
+    // Section 5: 3D Curvature Dry-Brush (y = 423..477)
+    zones.push_back({RECT{kPaddingX, 423, kSliderZoneLeft - 4, 448},
                      HitTargetKind::ToggleCurvDryBrush,
-                     L"凸棱干刷提亮 + 几何高光抗闪烁 (Specular AA)",
-                     L"Convex Dry-Brush + Geometric Specular AA", 1});
-    zones.push_back({RECT{kSliderZoneLeft, 258, kSliderZoneRight, 284},
+                     L"凸棱提亮与高光抗闪",
+                     L"Convex Bevel & Spec AA", 1});
+    zones.push_back({RECT{kSliderZoneLeft, 423, kSliderZoneRight, 448},
                      HitTargetKind::Slider14, L"", L"", 1});
-    zones.push_back({RECT{kPaddingX, 288, kSliderZoneRight, 314},
+    zones.push_back({RECT{kPaddingX, 452, kSliderZoneRight, 477},
                      HitTargetKind::Slider15,
                      kSliderSpecs[15].label_zh, kSliderSpecs[15].label_en, 1});
 
-    // Section C: Built-in Presets (y = 348..374)
-    y = 348;
-    zones.push_back({RECT{kPaddingX, y, kPaddingX + pill_w, y + 26},
-                     HitTargetKind::BuiltinFullHd, L"全开高清", L"Full HD+", 1});
-    zones.push_back({RECT{kPaddingX + (pill_w + pill_gap), y,
-                          kPaddingX + (pill_w + pill_gap) + pill_w, y + 26},
-                     HitTargetKind::BuiltinDarkDungeon, L"暗黑地牢", L"Dark Dungeon", 1});
-    zones.push_back({RECT{kPaddingX + 2 * (pill_w + pill_gap), y,
-                          kPaddingX + 2 * (pill_w + pill_gap) + pill_w, y + 26},
-                     HitTargetKind::BuiltinVanilla, L"纯原版", L"Vanilla", 1});
+    // Section 6: Weather & Time of Day (y = 510..594)
+    zones.push_back({RECT{kPaddingX, 510, kSliderZoneLeft - 4, 535},
+                     HitTargetKind::ToggleWeatherRain,
+                     L"雨天湿地倒影",
+                     L"Rain & Wet Ground", 1});
+    zones.push_back({RECT{kSliderZoneLeft, 510, kSliderZoneRight, 535},
+                     HitTargetKind::Slider10, L"", L"", 1});
+    zones.push_back({RECT{kPaddingX, 539, kSliderZoneRight, 564},
+                     HitTargetKind::SliderTime, L"昼夜时间", L"Time of Day", 1});
 
-    // Section D: 10 Custom Presets (2 columns x 5 rows, y = 408..559)
-    const int base_y = 408;
-    const int col_w = 284;
-    const int col_gap = 10;
-    const int save_w = 46;
-    const int save_gap = 4;
-    const int load_w = col_w - save_w - save_gap;
-    for (int i = 0; i < kCustomPresetCount; ++i) {
-        const int col = i % 2;
-        const int row = i / 2;
-        const int cx = kPaddingX + col * (col_w + col_gap);
-        const int ry = base_y + row * 31;
-        const auto load_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i);
-        const auto save_kind = static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i);
-        zones.push_back({RECT{cx, ry, cx + load_w, ry + 27}, load_kind, L"", L"", 1});
-        zones.push_back({RECT{cx + load_w + save_gap, ry, cx + col_w, ry + 27}, save_kind, L"保存", L"Save", 1});
+    const int five_pill_w = 108;
+    const int five_pill_gap = 7;
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* label_zh;
+        const wchar_t* label_en;
+    } kTimePills[5] = {
+        {HitTargetKind::TimeAuto, L"自然", L"Auto"},
+        {HitTargetKind::TimeDawn, L"清晨 06", L"Dawn 06"},
+        {HitTargetKind::TimeNoon, L"正午 12", L"Noon 12"},
+        {HitTargetKind::TimeDusk, L"黄昏 18", L"Dusk 18"},
+        {HitTargetKind::TimeMidnight, L"午夜 24", L"Night 24"},
+    };
+    for (int i = 0; i < 5; ++i) {
+        const int px = kPaddingX + i * (five_pill_w + five_pill_gap);
+        zones.push_back({RECT{px, 569, px + five_pill_w, 594},
+                         kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, 1});
     }
 
     return zones;
@@ -1016,8 +1037,8 @@ void PaintPanelToDibLocked() {
 
     const bool en = IsEnglishLocked();
     DrawTextBox(dc, g_panel.font_title, RGB(238, 245, 255),
-                RECT{kPaddingX, 0, 476, kTitleBarHeight},
-                PickLang(L"TL2 DX11 画质增强面板  [F8]", L"TL2 DX11 Graphics Panel  [F8]"),
+                RECT{kPaddingX, 0, 466, kTitleBarHeight},
+                PickLang(L"TL2 DX11 画质面板 [F8]", L"TL2 DX11 Panel [F8]"),
                 DT_LEFT | DT_VCENTER);
 
     // Explicit [中] and [EN] language buttons
@@ -1049,9 +1070,9 @@ void PaintPanelToDibLocked() {
                     DT_CENTER | DT_VCENTER);
     }
 
-    // Top 2-Tab Navigation Bar (Layout A: compact narrow window with tabbed studio)
+    // Top 2-Tab Navigation Bar
     {
-        const auto draw_tab_btn = [&](HitTargetKind kind, int tab_id, bool badge_on) {
+        const auto draw_tab_btn = [&](HitTargetKind kind, int tab_id) {
             const size_t idx = ZoneIndexByKind(kind);
             const bool active = (g_panel.active_tab == tab_id);
             const bool hovered = (g_panel.hover_index == static_cast<int>(idx));
@@ -1060,23 +1081,90 @@ void PaintPanelToDibLocked() {
             const COLORREF border = active ? RGB(114, 196, 255)
                                            : (hovered ? RGB(86, 128, 186) : RGB(48, 58, 78));
             DrawBorderRect(dc, zones[idx].rect, fill, border, 6);
-            wchar_t tab_txt[96] = {};
-            if (badge_on) {
-                swprintf_s(tab_txt, L"%ls  %ls", ZoneLabel(zones[idx]), PickLang(L"[开]", L"[ON]"));
-            } else {
-                swprintf_s(tab_txt, L"%ls", ZoneLabel(zones[idx]));
-            }
             DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
-                        active ? RGB(246, 252, 255) : (badge_on ? RGB(144, 232, 190) : RGB(178, 192, 214)),
-                        zones[idx].rect, tab_txt, DT_CENTER | DT_VCENTER);
+                        active ? RGB(246, 252, 255) : RGB(178, 192, 214),
+                        zones[idx].rect, ZoneLabel(zones[idx]), DT_CENTER | DT_VCENTER);
         };
-        draw_tab_btn(HitTargetKind::TabLighting, 0, false);
-        draw_tab_btn(HitTargetKind::TabInkPresets, 1, cfg.ink_preset > 0 || cfg.curv_drybrush_enabled);
+        draw_tab_btn(HitTargetKind::TabLighting, 0);
+        draw_tab_btn(HitTargetKind::TabInkPresets, 1);
     }
 
     if (g_panel.active_tab == 0) {
-        // ==================== TAB 0: Lighting, Filter, LUT, SMAA, Weather ====================
-        DrawSectionHeader(dc, 86, PickLang(L"实时渲染与画质开关", L"Real-Time Render Toggles"));
+        // ==================== TAB 0: Presets & Core Render Toggles ====================
+        // Section 1: Built-in presets
+        DrawSectionHeader(dc, 80, PickLang(L"内置预设", L"Built-in Presets"));
+        for (int i = 0; i < 3; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::BuiltinFullHd) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool matches = (cfg == MakeBuiltinPreset(i));
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = matches ? RGB(36, 116, 98)
+                                          : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = matches ? RGB(98, 224, 184)
+                                            : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, matches ? g_panel.font_section : g_panel.font_body,
+                        matches ? RGB(244, 255, 250) : RGB(198, 208, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Section 2: 10 Custom Presets (2 columns x 5 rows)
+        DrawSectionHeader(dc, 138, PickLang(L"自定义预设", L"Custom Presets"));
+        for (int i = 0; i < kCustomPresetCount; ++i) {
+            const size_t load_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i));
+            const size_t save_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i));
+            const size_t clear_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomClear0) + i));
+            const PresetSlot& slot = g_panel.presets[static_cast<size_t>(i)];
+
+            const bool load_hover = (g_panel.hover_index == static_cast<int>(load_idx));
+            const bool load_active = slot.used && (cfg == slot.cfg) && (g_panel.active_custom_slot == i);
+            const COLORREF load_fill = load_active ? RGB(42, 102, 168)
+                                                   : (load_hover ? RGB(36, 46, 66) : RGB(24, 30, 42));
+            const COLORREF load_border = load_active ? RGB(114, 192, 255)
+                                                     : (load_hover ? RGB(92, 148, 218)
+                                                                   : (slot.used ? RGB(58, 76, 104) : RGB(42, 48, 62)));
+            DrawBorderRect(dc, zones[load_idx].rect, load_fill, load_border, 5);
+
+            wchar_t slot_label[96] = {};
+            if (slot.used) {
+                const std::wstring summary = FormatPresetSummary(slot.cfg, en);
+                swprintf_s(slot_label, en ? L"Slot %d [%ls]%ls" : L"预设%d [%ls]%ls",
+                           i + 1, summary.c_str(), (cfg == slot.cfg) ? L"★" : L"");
+            } else {
+                swprintf_s(slot_label, en ? L"Slot %d  (Empty)" : L"预设 %d  (空)", i + 1);
+            }
+            RECT label_r = zones[load_idx].rect;
+            label_r.left += 7;
+            label_r.right -= 5;
+            DrawTextBox(dc, g_panel.font_small,
+                        slot.used ? RGB(232, 240, 252) : RGB(128, 138, 156),
+                        label_r, slot_label, DT_LEFT | DT_VCENTER);
+
+            const bool save_hover = (g_panel.hover_index == static_cast<int>(save_idx));
+            DrawBorderRect(dc, zones[save_idx].rect,
+                           save_hover ? RGB(60, 120, 88) : RGB(32, 42, 58),
+                           save_hover ? RGB(116, 224, 164) : RGB(66, 82, 108), 5);
+            DrawTextBox(dc, g_panel.font_small, RGB(214, 242, 224), zones[save_idx].rect,
+                        ZoneLabel(zones[save_idx]), DT_CENTER | DT_VCENTER);
+
+            const bool clear_hover = slot.used && (g_panel.hover_index == static_cast<int>(clear_idx));
+            const COLORREF clear_fill = !slot.used ? RGB(22, 26, 36)
+                                                   : (clear_hover ? RGB(152, 46, 56) : RGB(48, 28, 34));
+            const COLORREF clear_border = !slot.used ? RGB(38, 44, 58)
+                                                     : (clear_hover ? RGB(232, 114, 124) : RGB(110, 66, 76));
+            const COLORREF clear_text = !slot.used ? RGB(74, 82, 98)
+                                                   : (clear_hover ? RGB(255, 242, 244) : RGB(224, 152, 160));
+            DrawBorderRect(dc, zones[clear_idx].rect, clear_fill, clear_border, 5);
+            DrawTextBox(dc, g_panel.font_section, clear_text, zones[clear_idx].rect,
+                        ZoneLabel(zones[clear_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Section 3: Core Render Toggles
+        DrawSectionHeader(dc, 308, PickLang(L"核心画质开关", L"Core Render Effects"));
         const bool toggle_states[9] = {
             cfg.phase3_enhance,
             cfg.af_point_enhance,
@@ -1145,7 +1233,7 @@ void PaintPanelToDibLocked() {
                                                                              : (on ? RGB(48, 86, 118) : RGB(42, 49, 64));
             DrawBorderRect(dc, row_r, row_fill, row_border, 6);
 
-            const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
+            const RECT box{tog_r.left + 8, tog_r.top + 4, tog_r.left + 25, tog_r.top + 21};
             DrawBorderRect(dc, box,
                            on ? RGB(42, 168, 116) : RGB(20, 24, 34),
                            on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
@@ -1154,25 +1242,20 @@ void PaintPanelToDibLocked() {
                             DT_CENTER | DT_VCENTER);
             }
 
-            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
+            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 6, tog_r.bottom};
             DrawTextBox(dc, g_panel.font_body,
                         on ? RGB(232, 240, 250) : RGB(148, 158, 176),
                         text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
 
-            RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
-            DrawTextBox(dc, g_panel.font_small,
-                        on ? RGB(102, 232, 170) : RGB(128, 134, 150),
-                        tag_r, on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
-                        DT_RIGHT | DT_VCENTER);
-
             DrawIntensitySlider(dc, sld_r, cfg.*(kSliderSpecs[static_cast<size_t>(slider_idx)].member),
                                 on, sld_hover, sld_drag);
         }
-
-        // Section 2: Style Filter pills + strength slider
-        DrawSectionHeader(dc, 388, PickLang(L"画面风格滤镜", L"Visual Style Filter"));
+    } else {
+        // ==================== TAB 1: Style Filter, LUT, SMAA, Ink, Curvature, Weather ====================
+        // Section 1: Style Filter pills + strength slider
+        DrawSectionHeader(dc, 80, PickLang(L"风格滤镜", L"Style Filter"));
         DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                    RECT{344, 384, 406, 406}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+                    RECT{336, 76, 392, 98}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
         {
             const size_t s8_idx = ZoneIndexByKind(HitTargetKind::Slider8);
             DrawIntensitySlider(dc, zones[s8_idx].rect, cfg.p2_filter_strength,
@@ -1196,14 +1279,10 @@ void PaintPanelToDibLocked() {
                         r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
         }
 
-        // Section 3: 3D LUT Color Grading pills + hint + strength slider
-        DrawSectionHeader(dc, 450, PickLang(L"3D LUT 电影调色", L"3D LUT Color Grading"));
-        DrawTextBox(dc, g_panel.font_small, RGB(218, 182, 116),
-                    RECT{174, 446, 344, 468},
-                    PickLang(L"外部: TL2_CustomLUT.cube", L"File: TL2_CustomLUT.cube"),
-                    DT_LEFT | DT_VCENTER);
+        // Section 2: 3D LUT Color Grading pills + strength slider
+        DrawSectionHeader(dc, 138, PickLang(L"3D LUT 调色", L"3D LUT Grading"));
         DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                    RECT{344, 446, 406, 468}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
+                    RECT{336, 134, 392, 156}, PickLang(L"强度", L"Strength"), DT_RIGHT | DT_VCENTER);
         {
             const size_t s9_idx = ZoneIndexByKind(HitTargetKind::Slider9);
             DrawIntensitySlider(dc, zones[s9_idx].rect, cfg.p2_lut_strength,
@@ -1227,12 +1306,8 @@ void PaintPanelToDibLocked() {
                         r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
         }
 
-        // Section 4: SMAA 1x Anti-Aliasing
-        DrawSectionHeader(dc, 512, PickLang(L"SMAA 1x 亚像素形态学抗锯齿", L"SMAA 1x Anti-Aliasing"));
-        DrawTextBox(dc, g_panel.font_small, RGB(154, 176, 206),
-                    RECT{344, 508, 594, 530},
-                    PickLang(L"0.2ms 极速 · 3D轮廓平滑 · 纯净UI", L"0.2ms · Clean UI · Crisp Silhouettes"),
-                    DT_RIGHT | DT_VCENTER);
+        // Section 3: SMAA Anti-Aliasing
+        DrawSectionHeader(dc, 196, PickLang(L"抗锯齿 (SMAA)", L"Anti-Aliasing (SMAA)"));
         for (int i = 0; i < 3; ++i) {
             const size_t z_idx = ZoneIndexByKind(
                 static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::SmaaOff) + i));
@@ -1249,8 +1324,143 @@ void PaintPanelToDibLocked() {
                         r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
         }
 
-        // Section 5: Weather & Time of Day
-        DrawSectionHeader(dc, 574, PickLang(L"天气与游戏环境时间", L"Weather & In-Game Time of Day"));
+        // Section 4: Stylized Silhouette Ink
+        DrawSectionHeader(dc, 254, PickLang(L"手绘描边", L"Stylized Ink"));
+        {
+            const wchar_t* badge = PickLang(L"状态: 关闭", L"Status: OFF");
+            COLORREF badge_col = RGB(132, 142, 162);
+            if (cfg.ink_preset == 4) {
+                badge = PickLang(L"状态: 自定义", L"Status: Custom");
+                badge_col = RGB(248, 204, 118);
+            } else if (cfg.ink_preset > 0) {
+                badge = PickLang(L"状态: 已启用", L"Status: Active");
+                badge_col = RGB(114, 232, 178);
+            }
+            DrawTextBox(dc, g_panel.font_small, badge_col,
+                        RECT{420, 252, 584, 272}, badge, DT_RIGHT | DT_VCENTER);
+        }
+
+        // Row 1: 4 Mode Pills
+        for (int i = 0; i < 4; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkOff) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.ink_preset == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active
+                                      ? (i == 0 ? RGB(92, 48, 56) : RGB(44, 118, 172))
+                                      : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = active
+                                        ? (i == 0 ? RGB(214, 114, 126) : RGB(118, 206, 255))
+                                        : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
+                        active ? RGB(248, 252, 255) : RGB(196, 206, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Row 2: 4 True-Color Ink Tint Pills with swatch
+        const COLORREF kTintSwatches[4] = {
+            RGB(68, 118, 136),  // Adaptive Map
+            RGB(118, 52, 22),   // Warm Sepia
+            RGB(28, 66, 146),   // Cool Indigo
+            RGB(22, 24, 30),    // Charcoal
+        };
+        for (int i = 0; i < 4; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkTintAdaptive) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool active = (cfg.ink_tint_mode == i);
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = active ? RGB(104, 74, 148)
+                                         : (hovered ? RGB(38, 48, 68) : RGB(24, 30, 42));
+            const COLORREF border = active ? RGB(194, 156, 252)
+                                           : (hovered ? RGB(132, 126, 188) : RGB(48, 58, 78));
+            DrawBorderRect(dc, r, fill, border, 5);
+            const RECT sw{r.left + 9, r.top + 7, r.left + 19, r.top + 17};
+            DrawBorderRect(dc, sw, kTintSwatches[i], RGB(210, 220, 236), 3);
+            RECT tr{r.left + 24, r.top, r.right - 4, r.bottom};
+            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+                        active ? RGB(250, 246, 255) : RGB(188, 198, 218),
+                        tr, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
+        }
+
+        // Rows 3..4: 2 Independent Ink Sliders
+        const bool ink_on = (cfg.ink_preset > 0);
+        for (int i = 0; i < 2; ++i) {
+            const int slider_idx = static_cast<int>(kLightingSliderCount) + i;
+            const size_t s_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i));
+            const RECT& row_r = zones[s_idx].rect;
+            const bool hovered = (g_panel.hover_index == static_cast<int>(s_idx));
+            const bool dragging = (g_panel.active_slider_index == slider_idx);
+            const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
+
+            const COLORREF row_fill = (hovered || dragging) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (hovered || dragging) ? RGB(92, 152, 226)
+                                                              : (ink_on ? RGB(64, 96, 136) : RGB(42, 49, 64));
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            RECT label_r{row_r.left + 12, row_r.top, kSliderZoneLeft - 8, row_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        ink_on ? RGB(232, 240, 250) : RGB(154, 164, 184),
+                        label_r, ZoneLabel(zones[s_idx]), DT_LEFT | DT_VCENTER);
+
+            const RECT sld_r{kSliderZoneLeft, row_r.top, kSliderZoneRight, row_r.bottom};
+            DrawIntensitySlider(dc, sld_r, cfg.*(spec.member), ink_on, hovered, dragging,
+                                spec.min_val, spec.max_val, 100);
+        }
+
+        // Section 5: 3D Curvature Dry-Brush
+        DrawSectionHeader(dc, 399, PickLang(L"3D 曲率提边", L"3D Curvature Edge"));
+        {
+            const bool curv_on = cfg.curv_drybrush_enabled;
+            const size_t tog_idx = ZoneIndexByKind(HitTargetKind::ToggleCurvDryBrush);
+            const size_t s14_idx = ZoneIndexByKind(HitTargetKind::Slider14);
+            const RECT& tog_r = zones[tog_idx].rect;
+            const RECT& sld_r = zones[s14_idx].rect;
+            const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
+            const bool tog_hover = (g_panel.hover_index == static_cast<int>(tog_idx));
+            const bool sld_hover = (g_panel.hover_index == static_cast<int>(s14_idx));
+            const bool sld_drag = (g_panel.active_slider_index == 14);
+
+            const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
+            const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
+                                                                             : (curv_on ? RGB(56, 104, 134) : RGB(42, 49, 64));
+            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
+
+            const RECT box{tog_r.left + 8, tog_r.top + 4, tog_r.left + 25, tog_r.top + 21};
+            DrawBorderRect(dc, box,
+                           curv_on ? RGB(42, 168, 116) : RGB(20, 24, 34),
+                           curv_on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
+            if (curv_on) {
+                DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
+            }
+
+            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 6, tog_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        curv_on ? RGB(232, 240, 250) : RGB(148, 158, 176),
+                        text_r, ZoneLabel(zones[tog_idx]), DT_LEFT | DT_VCENTER);
+
+            DrawIntensitySlider(dc, sld_r, cfg.curv_highlight_pct, curv_on, sld_hover, sld_drag, 0, 200, 100);
+
+            const size_t s15_idx = ZoneIndexByKind(HitTargetKind::Slider15);
+            const RECT& row2_r = zones[s15_idx].rect;
+            const bool h15 = (g_panel.hover_index == static_cast<int>(s15_idx));
+            const bool d15 = (g_panel.active_slider_index == 15);
+            DrawBorderRect(dc, row2_r,
+                           (h15 || d15) ? RGB(32, 41, 58) : RGB(24, 30, 42),
+                           (h15 || d15) ? RGB(92, 152, 226) : (curv_on ? RGB(56, 104, 134) : RGB(42, 49, 64)), 6);
+            RECT lbl2_r{row2_r.left + 12, row2_r.top, kSliderZoneLeft - 8, row2_r.bottom};
+            DrawTextBox(dc, g_panel.font_body,
+                        curv_on ? RGB(224, 234, 248) : RGB(148, 158, 176),
+                        lbl2_r, ZoneLabel(zones[s15_idx]), DT_LEFT | DT_VCENTER);
+            const RECT sld2_r{kSliderZoneLeft, row2_r.top, kSliderZoneRight, row2_r.bottom};
+            DrawIntensitySlider(dc, sld2_r, cfg.curv_crevice_pct, curv_on, h15, d15, 0, 200, 100);
+        }
+
+        // Section 6: Weather & Time of Day
+        DrawSectionHeader(dc, 486, PickLang(L"天气与时间", L"Weather & Time"));
         {
             const size_t z_idx = ZoneIndexByKind(HitTargetKind::ToggleWeatherRain);
             const size_t s_idx = ZoneIndexByKind(HitTargetKind::Slider10);
@@ -1267,7 +1477,7 @@ void PaintPanelToDibLocked() {
                                                                              : (rain_on ? RGB(48, 86, 118) : RGB(42, 49, 64));
             DrawBorderRect(dc, row_r, row_fill, row_border, 6);
 
-            const RECT box{tog_r.left + 8, tog_r.top + 5, tog_r.left + 25, tog_r.top + 22};
+            const RECT box{tog_r.left + 8, tog_r.top + 4, tog_r.left + 25, tog_r.top + 21};
             DrawBorderRect(dc, box,
                            rain_on ? RGB(42, 168, 116) : RGB(20, 24, 34),
                            rain_on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
@@ -1275,22 +1485,16 @@ void PaintPanelToDibLocked() {
                 DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
             }
 
-            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
+            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 6, tog_r.bottom};
             DrawTextBox(dc, g_panel.font_body,
                         rain_on ? RGB(232, 240, 250) : RGB(148, 158, 176),
                         text_r, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
-
-            RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
-            DrawTextBox(dc, g_panel.font_small,
-                        rain_on ? RGB(102, 232, 170) : RGB(128, 134, 150),
-                        tag_r, rain_on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
-                        DT_RIGHT | DT_VCENTER);
 
             DrawIntensitySlider(dc, sld_r, cfg.weather_rain_strength, rain_on, sld_hover, sld_drag);
         }
         {
             const size_t time_s_idx = ZoneIndexByKind(HitTargetKind::SliderTime);
-            const RECT label_r{kPaddingX, 628, kSliderZoneLeft - 4, 628 + 27};
+            const RECT& row_r = zones[time_s_idx].rect;
             const bool sld_hover = (g_panel.hover_index == static_cast<int>(time_s_idx));
             const bool sld_drag = (g_panel.active_slider_index == kSliderTimeIndex);
             const bool locked = cfg.time_of_day_locked && (cfg.time_of_day_hours >= 0);
@@ -1298,18 +1502,15 @@ void PaintPanelToDibLocked() {
             const COLORREF row_fill = (sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
             const COLORREF row_border = (sld_hover || sld_drag) ? RGB(92, 152, 226)
                                                                 : (locked ? RGB(144, 108, 48) : RGB(42, 49, 64));
-            const RECT row_r{kPaddingX, 628, kSliderZoneRight, 628 + 27};
             DrawBorderRect(dc, row_r, row_fill, row_border, 6);
 
-            RECT text_r{label_r.left + 12, label_r.top, label_r.right - 10, label_r.bottom};
+            RECT text_r{row_r.left + 12, row_r.top, kSliderZoneLeft - 8, row_r.bottom};
             DrawTextBox(dc, g_panel.font_body,
                         locked ? RGB(248, 220, 160) : RGB(196, 208, 226),
-                        text_r,
-                        PickLang(L"昼夜环境时间 (拖动滑块锁定 / 右键恢复自然)",
-                                 L"Time of Day (Drag to lock / Right-Click Auto)"),
-                        DT_LEFT | DT_VCENTER);
+                        text_r, ZoneLabel(zones[time_s_idx]), DT_LEFT | DT_VCENTER);
 
-            DrawTimeSlider(dc, zones[time_s_idx].rect, cfg.time_of_day_hours, locked, sld_hover, sld_drag);
+            const RECT sld_r{kSliderZoneLeft, row_r.top, kSliderZoneRight, row_r.bottom};
+            DrawTimeSlider(dc, sld_r, cfg.time_of_day_hours, locked, sld_hover, sld_drag);
         }
         {
             const int effective_hour = (cfg.time_of_day_hours >= 0) ? cfg.time_of_day_hours : GetTimeOfDayHours();
@@ -1346,288 +1547,39 @@ void PaintPanelToDibLocked() {
                             r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
             }
         }
-    } else {
-        // ==================== TAB 1: Stylized Ink, 3D Curvature Dry-Brush & Presets ====================
-        DrawSectionHeader(dc, 84, PickLang(L"手绘实体剪影描边 (方向 A · 0.04ms 射影轮廓)",
-                                           L"Stylized Silhouette Ink (Dir A · 0.04ms Edge)"));
-        {
-            const wchar_t* badge = PickLang(L"状态: 关闭", L"Status: OFF");
-            COLORREF badge_col = RGB(132, 142, 162);
-            if (cfg.ink_preset == 4) {
-                badge = PickLang(L"状态: 自定义混搭", L"Status: Custom Mix");
-                badge_col = RGB(248, 204, 118);
-            } else if (cfg.ink_preset > 0) {
-                badge = PickLang(L"状态: 预设生效", L"Status: Preset Active");
-                badge_col = RGB(114, 232, 178);
-            }
-            DrawTextBox(dc, g_panel.font_small, badge_col,
-                        RECT{420, 82, 594, 102}, badge, DT_RIGHT | DT_VCENTER);
-        }
-
-        // Row 1: 4 Mode Pills
-        for (int i = 0; i < 4; ++i) {
-            const size_t z_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkOff) + i));
-            const RECT& r = zones[z_idx].rect;
-            const bool active = (cfg.ink_preset == i);
-            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-            const COLORREF fill = active
-                                      ? (i == 0 ? RGB(92, 48, 56) : RGB(44, 118, 172))
-                                      : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-            const COLORREF border = active
-                                        ? (i == 0 ? RGB(214, 114, 126) : RGB(118, 206, 255))
-                                        : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
-            DrawBorderRect(dc, r, fill, border, 6);
-            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_body,
-                        active ? RGB(248, 252, 255) : RGB(196, 206, 224),
-                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-        }
-
-        // Row 2: 4 True-Color Ink Tint Pills with accurate ink swatch
-        const COLORREF kTintSwatches[4] = {
-            RGB(68, 118, 136),  // Adaptive Map
-            RGB(118, 52, 22),   // Warm Sepia
-            RGB(28, 66, 146),   // Cool Indigo
-            RGB(22, 24, 30),    // Charcoal
-        };
-        for (int i = 0; i < 4; ++i) {
-            const size_t z_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::InkTintAdaptive) + i));
-            const RECT& r = zones[z_idx].rect;
-            const bool active = (cfg.ink_tint_mode == i);
-            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-            const COLORREF fill = active ? RGB(104, 74, 148)
-                                         : (hovered ? RGB(38, 48, 68) : RGB(24, 30, 42));
-            const COLORREF border = active ? RGB(194, 156, 252)
-                                           : (hovered ? RGB(132, 126, 188) : RGB(48, 58, 78));
-            DrawBorderRect(dc, r, fill, border, 5);
-            const RECT sw{r.left + 9, r.top + 7, r.left + 19, r.top + 17};
-            DrawBorderRect(dc, sw, kTintSwatches[i], RGB(210, 220, 236), 3);
-            RECT tr{r.left + 23, r.top, r.right - 4, r.bottom};
-            DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
-                        active ? RGB(250, 246, 255) : RGB(188, 198, 218),
-                        tr, ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
-        }
-
-        // Rows 3..4: 2 Independent Ink Sliders
-        const bool ink_on = (cfg.ink_preset > 0);
-        for (int i = 0; i < 2; ++i) {
-            const int slider_idx = static_cast<int>(kLightingSliderCount) + i;
-            const size_t s_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::Slider12) + i));
-            const RECT& row_r = zones[s_idx].rect;
-            const bool hovered = (g_panel.hover_index == static_cast<int>(s_idx));
-            const bool dragging = (g_panel.active_slider_index == slider_idx);
-            const auto& spec = kSliderSpecs[static_cast<size_t>(slider_idx)];
-
-            const COLORREF row_fill = (hovered || dragging) ? RGB(32, 41, 58) : RGB(24, 30, 42);
-            const COLORREF row_border = (hovered || dragging) ? RGB(92, 152, 226)
-                                                              : (ink_on ? RGB(64, 96, 136) : RGB(42, 49, 64));
-            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
-
-            RECT label_r{row_r.left + 12, row_r.top, kSliderZoneLeft - 8, row_r.bottom};
-            DrawTextBox(dc, g_panel.font_body,
-                        ink_on ? RGB(232, 240, 250) : RGB(154, 164, 184),
-                        label_r, ZoneLabel(zones[s_idx]), DT_LEFT | DT_VCENTER);
-
-            const RECT sld_r{kSliderZoneLeft, row_r.top, kSliderZoneRight, row_r.bottom};
-            DrawIntensitySlider(dc, sld_r, cfg.*(spec.member), ink_on, hovered, dragging,
-                                spec.min_val, spec.max_val, 100);
-        }
-
-        // Section B: Direction B 3D Geometric Curvature Dry-Brush & Specular AA
-        DrawSectionHeader(dc, 233, PickLang(L"3D 几何曲率干刷提边 (方向 B · 倒角提亮/凹槽/高光AA)",
-                                            L"3D Geometric Curvature Dry-Brush (Dir B · Bevel & Spec AA)"));
-        {
-            const bool curv_on = cfg.curv_drybrush_enabled;
-            const size_t tog_idx = ZoneIndexByKind(HitTargetKind::ToggleCurvDryBrush);
-            const size_t s14_idx = ZoneIndexByKind(HitTargetKind::Slider14);
-            const RECT& tog_r = zones[tog_idx].rect;
-            const RECT& sld_r = zones[s14_idx].rect;
-            const RECT row_r{tog_r.left, tog_r.top, sld_r.right, tog_r.bottom};
-            const bool tog_hover = (g_panel.hover_index == static_cast<int>(tog_idx));
-            const bool sld_hover = (g_panel.hover_index == static_cast<int>(s14_idx));
-            const bool sld_drag = (g_panel.active_slider_index == 14);
-
-            const COLORREF row_fill = (tog_hover || sld_hover || sld_drag) ? RGB(32, 41, 58) : RGB(24, 30, 42);
-            const COLORREF row_border = (tog_hover || sld_hover || sld_drag) ? RGB(92, 152, 226)
-                                                                             : (curv_on ? RGB(56, 104, 134) : RGB(42, 49, 64));
-            DrawBorderRect(dc, row_r, row_fill, row_border, 6);
-
-            const RECT box{tog_r.left + 8, tog_r.top + 4, tog_r.left + 25, tog_r.top + 21};
-            DrawBorderRect(dc, box,
-                           curv_on ? RGB(42, 168, 116) : RGB(20, 24, 34),
-                           curv_on ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
-            if (curv_on) {
-                DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
-            }
-
-            RECT text_r{tog_r.left + 32, tog_r.top, tog_r.right - 38, tog_r.bottom};
-            DrawTextBox(dc, g_panel.font_body,
-                        curv_on ? RGB(232, 240, 250) : RGB(148, 158, 176),
-                        text_r, ZoneLabel(zones[tog_idx]), DT_LEFT | DT_VCENTER);
-
-            RECT tag_r{tog_r.right - 38, tog_r.top, tog_r.right - 4, tog_r.bottom};
-            DrawTextBox(dc, g_panel.font_small,
-                        curv_on ? RGB(102, 232, 170) : RGB(128, 134, 150),
-                        tag_r, curv_on ? PickLang(L"开启", L"ON") : PickLang(L"关闭", L"OFF"),
-                        DT_RIGHT | DT_VCENTER);
-
-            DrawIntensitySlider(dc, sld_r, cfg.curv_highlight_pct, curv_on, sld_hover, sld_drag, 0, 200, 100);
-
-            const size_t s15_idx = ZoneIndexByKind(HitTargetKind::Slider15);
-            const RECT& row2_r = zones[s15_idx].rect;
-            const bool h15 = (g_panel.hover_index == static_cast<int>(s15_idx));
-            const bool d15 = (g_panel.active_slider_index == 15);
-            DrawBorderRect(dc, row2_r,
-                           (h15 || d15) ? RGB(32, 41, 58) : RGB(24, 30, 42),
-                           (h15 || d15) ? RGB(92, 152, 226) : (curv_on ? RGB(56, 104, 134) : RGB(42, 49, 64)), 6);
-            RECT lbl2_r{row2_r.left + 12, row2_r.top, kSliderZoneLeft - 8, row2_r.bottom};
-            DrawTextBox(dc, g_panel.font_body,
-                        curv_on ? RGB(224, 234, 248) : RGB(148, 158, 176),
-                        lbl2_r, ZoneLabel(zones[s15_idx]), DT_LEFT | DT_VCENTER);
-            const RECT sld2_r{kSliderZoneLeft, row2_r.top, kSliderZoneRight, row2_r.bottom};
-            DrawIntensitySlider(dc, sld2_r, cfg.curv_crevice_pct, curv_on, h15, d15, 0, 200, 100);
-        }
-
-        // Section C: Built-in presets
-        DrawSectionHeader(dc, 323, PickLang(L"内置预设 (一键切换)", L"Built-in Presets (One-Click)"));
-        for (int i = 0; i < 3; ++i) {
-            const size_t z_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::BuiltinFullHd) + i));
-            const RECT& r = zones[z_idx].rect;
-            const bool matches = (cfg == MakeBuiltinPreset(i));
-            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
-            const COLORREF fill = matches ? RGB(36, 116, 98)
-                                          : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
-            const COLORREF border = matches ? RGB(98, 224, 184)
-                                            : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
-            DrawBorderRect(dc, r, fill, border, 6);
-            DrawTextBox(dc, matches ? g_panel.font_section : g_panel.font_body,
-                        matches ? RGB(244, 255, 250) : RGB(198, 208, 224),
-                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
-        }
-
-        // Section D: 10 Custom Presets (2 columns x 5 rows)
-        DrawSectionHeader(dc, 383,
-                          PickLang(L"自定义预设 (10个槽位 · 自动保存光影/描边/曲率/时间 · 点 [保存] 覆盖)",
-                                   L"Custom Presets (10 Slots · Saves All Settings · Click [Save])"));
-        for (int i = 0; i < kCustomPresetCount; ++i) {
-            const size_t load_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomLoad0) + i));
-            const size_t save_idx = ZoneIndexByKind(
-                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::CustomSave0) + i));
-            const PresetSlot& slot = g_panel.presets[static_cast<size_t>(i)];
-
-            const bool load_hover = (g_panel.hover_index == static_cast<int>(load_idx));
-            const bool load_active = slot.used && (cfg == slot.cfg) && (g_panel.active_custom_slot == i);
-            const COLORREF load_fill = load_active ? RGB(42, 102, 168)
-                                                   : (load_hover ? RGB(36, 46, 66) : RGB(24, 30, 42));
-            const COLORREF load_border = load_active ? RGB(114, 192, 255)
-                                                     : (load_hover ? RGB(92, 148, 218)
-                                                                   : (slot.used ? RGB(58, 76, 104) : RGB(42, 48, 62)));
-            DrawBorderRect(dc, zones[load_idx].rect, load_fill, load_border, 5);
-
-            wchar_t slot_label[96] = {};
-            if (slot.used) {
-                const std::wstring summary = FormatPresetSummary(slot.cfg, en);
-                swprintf_s(slot_label, en ? L"Slot %d [%ls]%ls" : L"预设%d [%ls]%ls",
-                           i + 1, summary.c_str(), (cfg == slot.cfg) ? L"★" : L"");
-            } else {
-                swprintf_s(slot_label, en ? L"Slot %d  (Empty)" : L"预设 %d  (空)", i + 1);
-            }
-            RECT label_r = zones[load_idx].rect;
-            label_r.left += 7;
-            label_r.right -= 5;
-            DrawTextBox(dc, g_panel.font_small,
-                        slot.used ? RGB(232, 240, 252) : RGB(128, 138, 156),
-                        label_r, slot_label, DT_LEFT | DT_VCENTER);
-
-            const bool save_hover = (g_panel.hover_index == static_cast<int>(save_idx));
-            DrawBorderRect(dc, zones[save_idx].rect,
-                           save_hover ? RGB(60, 120, 88) : RGB(32, 42, 58),
-                           save_hover ? RGB(116, 224, 164) : RGB(66, 82, 108), 5);
-            DrawTextBox(dc, g_panel.font_small, RGB(214, 242, 224), zones[save_idx].rect,
-                        ZoneLabel(zones[save_idx]), DT_CENTER | DT_VCENTER);
-        }
-
-        // Clean Guide Card at bottom of Tab 1 (y = 570..698)
-        {
-            const RECT card{kPaddingX, 570, static_cast<LONG>(kPanelWidth - kPaddingX), 698};
-            DrawBorderRect(dc, card, RGB(21, 27, 39), RGB(44, 58, 82), 6);
-            DrawTextBox(dc, g_panel.font_section, RGB(144, 206, 255),
-                        RECT{card.left + 12, card.top + 8, card.right - 12, card.top + 26},
-                        PickLang(L"风格化立体雕刻组合说明 (方向 A 外描黑边 + 方向 B 内提亮棱)",
-                                 L"Stylized Sculpting Combo (Dir A Outer Ink + Dir B Inner Bevel)"),
-                        DT_LEFT | DT_VCENTER);
-            DrawTextBox(dc, g_panel.font_small, RGB(182, 198, 222),
-                        RECT{card.left + 12, card.top + 32, card.right - 12, card.top + 50},
-                        PickLang(L"• 方向 A 剪影描边: 射影二阶深度双源真显色，零特效/UI污染，关闭 SSAO 也可独立运行",
-                                 L"• Dir A Ink: Projective 2nd-order dual-source outline; works without SSAO, clean UI"),
-                        DT_LEFT | DT_VCENTER);
-            DrawTextBox(dc, g_panel.font_small, RGB(154, 214, 190),
-                        RECT{card.left + 12, card.top + 54, card.right - 12, card.top + 72},
-                        PickLang(L"• 方向 B 曲率提边: 0 采样法线散度，给石柱/铠甲折角/剑脊刷出倒角高光并压暗凹缝",
-                                 L"• Dir B Dry-Brush: 0-fetch normal divergence bevel highlight + subtle seam crevice"),
-                        DT_LEFT | DT_VCENTER);
-            DrawTextBox(dc, g_panel.font_small, RGB(182, 198, 222),
-                        RECT{card.left + 12, card.top + 76, card.right - 12, card.top + 94},
-                        PickLang(L"• 几何高光抗闪烁: 复用同组法线导数做能量守恒 GGX 过滤，有效抑制远景金属/栅栏闪烁",
-                                 L"• Geometric Specular AA: Energy-preserving normal variance filter stops distant sparkle"),
-                        DT_LEFT | DT_VCENTER);
-            DrawTextBox(dc, g_panel.font_small, RGB(142, 168, 198),
-                        RECT{card.left + 12, card.top + 98, card.right - 12, card.top + 116},
-                        PickLang(L"• 拖动滑块自动启用对应效果；滚轮 5% 步进微调，右键滑块一键恢复默认",
-                                 L"• Dragging sliders auto-enables effect; Wheel adjusts by 5%; Right-Click resets"),
-                        DT_LEFT | DT_VCENTER);
-        }
     }
 
     // Bottom footer bar
+    wchar_t hover_buf[96] = {};
     const wchar_t* footer_text = en ? g_panel.status_en.c_str() : g_panel.status_zh.c_str();
     if (g_panel.hover_index >= 0 &&
         static_cast<size_t>(g_panel.hover_index) < zones.size()) {
         const HitTargetKind hover_kind = zones[static_cast<size_t>(g_panel.hover_index)].kind;
-        if (hover_kind == HitTargetKind::SmaaOff) {
-            footer_text = PickLang(L"关闭 SMAA 1x 抗锯齿", L"Disable SMAA 1x anti-aliasing");
-        } else if (hover_kind == HitTargetKind::SmaaColor) {
-            footer_text = PickLang(L"SMAA 1x Color: 极速色彩边缘检测 (0.2ms)，消除画面绝大部分几何锯齿",
-                                   L"SMAA 1x Color: Ultra-fast luma/chroma edge detection (0.2ms)");
-        } else if (hover_kind == HitTargetKind::SmaaDepthColor) {
-            footer_text = PickLang(L"SMAA 1x Depth+Color: 二阶线性深度梯度双检，精确锁定 3D 模型轮廓，保护地砖纹理",
-                                   L"SMAA 1x Depth+Color: 2nd-order depth gradient guided silhouette AA");
+        if (hover_kind >= HitTargetKind::CustomClear0 && hover_kind <= HitTargetKind::CustomClear9) {
+            const int slot = static_cast<int>(hover_kind) - static_cast<int>(HitTargetKind::CustomClear0);
+            if (g_panel.presets[static_cast<size_t>(slot)].used) {
+                swprintf_s(hover_buf, en ? L"Clear Slot %d" : L"清空 预设 %d", slot + 1);
+            } else {
+                swprintf_s(hover_buf, en ? L"Slot %d is empty" : L"预设 %d 为空", slot + 1);
+            }
+            footer_text = hover_buf;
         } else if (hover_kind == HitTargetKind::LutCustomCube) {
             footer_text = IsP2CustomCubeLutLoaded()
-                              ? PickLang(L"已检测到 <游戏根目录>\\TL2_CustomLUT.cube，点击即可启用（支持热重载）",
-                                         L"Detected <GameRoot>\\TL2_CustomLUT.cube — click to enable (hot-reload)")
-                              : PickLang(L"用法: 将 3D .cube 改名为 TL2_CustomLUT.cube 放游戏根目录（支持热重载）",
-                                         L"Usage: Rename 3D .cube to TL2_CustomLUT.cube in game root (hot-reload)");
-        } else if (hover_kind == HitTargetKind::InkFine) {
-            footer_text = PickLang(L"精致细线: 55% 轮廓 · 100% 细笔 · 自适应地图色调",
-                                   L"Fine Ink: 55% Outline · 100% Fine Stroke · Adaptive Map Tint");
-        } else if (hover_kind == HitTargetKind::InkStandard) {
-            footer_text = PickLang(L"手绘标准: 80% 轮廓 · 150% 笔锋 · 暖褐手绘墨水",
-                                   L"Hand-Drawn: 80% Outline · 150% Stroke · Warm Sepia Ink");
-        } else if (hover_kind == HitTargetKind::InkComicBold) {
-            footer_text = PickLang(L"美漫粗墨: 100% 轮廓 · 200% 近粗远细笔锋 · 暗黑炭墨 (推荐)",
-                                   L"Comic Bold: 100% Outline · 200% Tapered Pen · Charcoal Ink (Recommended)");
-        } else if (hover_kind == HitTargetKind::ToggleCurvDryBrush || hover_kind == HitTargetKind::Slider14) {
-            footer_text = PickLang(L"3D 几何曲率干刷提边: 给石柱/铠甲折角/剑脊刷出倒角高光，并开启几何高光抗闪烁",
-                                   L"3D Derivative Curvature: Dry-brush highlight on 3D bevels + Geometric Specular AA");
-        } else if (hover_kind == HitTargetKind::Slider15) {
-            footer_text = PickLang(L"微凹槽与接缝压暗: 联合 3D 凹角与零采样材质微缝，压出甲片/石砖立体渗线阴影 (皮肤自动保护)",
-                                   L"Cavity & Seam Darkening: Dual-source 3D concavity + zero-fetch seam wash (skin protected)");
+                              ? PickLang(L"已载入 <游戏根目录>\\TL2_CustomLUT.cube",
+                                         L"Loaded <GameRoot>\\TL2_CustomLUT.cube")
+                              : PickLang(L"将 .cube 改名为 TL2_CustomLUT.cube 放入游戏根目录",
+                                         L"Place TL2_CustomLUT.cube in game root folder");
         } else if (hover_kind == HitTargetKind::LangZh) {
-            footer_text = L"切换界面语言为简体中文";
+            footer_text = L"切换为简体中文";
         } else if (hover_kind == HitTargetKind::LangEn) {
-            footer_text = L"Switch UI language to English";
+            footer_text = L"Switch to English";
         }
     }
-    FillSolidRect(dc, RECT{0, static_cast<LONG>(kPanelHeight - 30),
+    FillSolidRect(dc, RECT{0, static_cast<LONG>(kPanelHeight - 28),
                            static_cast<LONG>(kPanelWidth), static_cast<LONG>(kPanelHeight)},
                   RGB(14, 18, 26));
     DrawTextBox(dc, g_panel.font_small, RGB(154, 186, 224),
-                RECT{kPaddingX, static_cast<LONG>(kPanelHeight - 28),
+                RECT{kPaddingX, static_cast<LONG>(kPanelHeight - 26),
                      static_cast<LONG>(kPanelWidth - kPaddingX), static_cast<LONG>(kPanelHeight - 2)},
                 footer_text, DT_LEFT | DT_VCENTER);
 
@@ -1697,11 +1649,11 @@ void HandleHitClickLocked(int hit_idx) {
             ApplyVisualConfigToEngine(next_cfg);
             g_panel.active_custom_slot = -1;
             if (enable_all) {
-                SetStatusBilingualLocked(L"已全部开启 9 项实时渲染效果",
-                                         L"Enabled all 9 real-time render effects");
+                SetStatusBilingualLocked(L"已全部开启核心画质效果",
+                                         L"Enabled all core render effects");
             } else {
-                SetStatusBilingualLocked(L"已全部关闭 9 项实时渲染效果 (便于原版对比)",
-                                         L"Disabled all 9 render effects (vanilla comparison)");
+                SetStatusBilingualLocked(L"已全部关闭核心画质效果",
+                                         L"Disabled all core render effects");
             }
             break;
         }
@@ -1709,11 +1661,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = TogglePhase3RuntimeEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 材质法线细节与边缘光",
-                                         L"Enabled: Surface Normals & Rim Lighting");
+                SetStatusBilingualLocked(L"已开启: 材质法线与边缘光",
+                                         L"Enabled: Surface Normals & Rim");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 材质法线细节与边缘光",
-                                         L"Disabled: Surface Normals & Rim Lighting");
+                SetStatusBilingualLocked(L"已关闭: 材质法线与边缘光",
+                                         L"Disabled: Surface Normals & Rim");
             }
             break;
         }
@@ -1721,11 +1673,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleF11VisualEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 16x 各向异性过滤 + 动态点光增强",
-                                         L"Enabled: 16x Anisotropic Filter + Point Lights");
+                SetStatusBilingualLocked(L"已开启: 16x 过滤与动态点光",
+                                         L"Enabled: 16x AF & Point Lights");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 16x 各向异性过滤 + 动态点光增强",
-                                         L"Disabled: 16x Anisotropic Filter + Point Lights");
+                SetStatusBilingualLocked(L"已关闭: 16x 过滤与动态点光",
+                                         L"Disabled: 16x AF & Point Lights");
             }
             break;
         }
@@ -1733,11 +1685,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP0RimLitEnhance();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 微法线细节 / 金属高光 / 纹理自发光",
-                                         L"Enabled: Micro-Normals / Specular / Emissive");
+                SetStatusBilingualLocked(L"已开启: 微法线 / 高光 / 自发光",
+                                         L"Enabled: Micro-Normals / Spec / Emissive");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 微法线细节 / 金属高光 / 纹理自发光",
-                                         L"Disabled: Micro-Normals / Specular / Emissive");
+                SetStatusBilingualLocked(L"已关闭: 微法线 / 高光 / 自发光",
+                                         L"Disabled: Micro-Normals / Spec / Emissive");
             }
             break;
         }
@@ -1745,11 +1697,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleRouteCAoRuntimeEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 屏幕空间环境光遮蔽 (SSAO)",
-                                         L"Enabled: Screen-Space Ambient Occlusion (SSAO)");
+                SetStatusBilingualLocked(L"已开启: 环境光遮蔽 (SSAO)",
+                                         L"Enabled: Ambient Occlusion (SSAO)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 屏幕空间环境光遮蔽 (SSAO)",
-                                         L"Disabled: Screen-Space Ambient Occlusion (SSAO)");
+                SetStatusBilingualLocked(L"已关闭: 环境光遮蔽 (SSAO)",
+                                         L"Disabled: Ambient Occlusion (SSAO)");
             }
             break;
         }
@@ -1758,11 +1710,11 @@ void HandleHitClickLocked(int hit_idx) {
             SetRouteCSscsRuntimeEnabled(next);
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 全分辨率接触阴影 (SSCS) + 冷色调",
-                                         L"Enabled: Contact Shadows (SSCS) + Cool Tone");
+                SetStatusBilingualLocked(L"已开启: 接触阴影 (SSCS)",
+                                         L"Enabled: Contact Shadows (SSCS)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 全分辨率接触阴影 (SSCS) + 冷色调",
-                                         L"Disabled: Contact Shadows (SSCS) + Cool Tone");
+                SetStatusBilingualLocked(L"已关闭: 接触阴影 (SSCS)",
+                                         L"Disabled: Contact Shadows (SSCS)");
             }
             break;
         }
@@ -1770,11 +1722,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP1SoftParticlesEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 屏幕空间软粒子",
-                                         L"Enabled: Screen-Space Soft Particles");
+                SetStatusBilingualLocked(L"已开启: 软粒子平滑",
+                                         L"Enabled: Soft Particles");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 屏幕空间软粒子",
-                                         L"Disabled: Screen-Space Soft Particles");
+                SetStatusBilingualLocked(L"已关闭: 软粒子平滑",
+                                         L"Disabled: Soft Particles");
             }
             break;
         }
@@ -1782,11 +1734,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP2AerialVignetteEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 深度空气透视 + 光学暗角",
-                                         L"Enabled: Aerial Perspective + Optical Vignette");
+                SetStatusBilingualLocked(L"已开启: 空气透视与暗角",
+                                         L"Enabled: Aerial Fog & Vignette");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 深度空气透视 + 光学暗角",
-                                         L"Disabled: Aerial Perspective + Optical Vignette");
+                SetStatusBilingualLocked(L"已关闭: 空气透视与暗角",
+                                         L"Disabled: Aerial Fog & Vignette");
             }
             break;
         }
@@ -1794,11 +1746,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = ToggleP2SsrEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 局部水面/湿地屏幕空间反射 (SSR)",
-                                         L"Enabled: Water / Puddle Reflections (SSR)");
+                SetStatusBilingualLocked(L"已开启: 水面反射 (SSR)",
+                                         L"Enabled: Water Reflections (SSR)");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 局部水面/湿地屏幕空间反射",
-                                         L"Disabled: Water / Puddle Reflections (SSR)");
+                SetStatusBilingualLocked(L"已关闭: 水面反射 (SSR)",
+                                         L"Disabled: Water Reflections (SSR)");
             }
             break;
         }
@@ -1806,88 +1758,88 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = TogglePhase3IblWrap();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 昼夜解析 IBL 金属反光 + 人物柔光 [N5]",
-                                         L"Enabled: ToD Analytical IBL Sheen & Wrap [N5]");
+                SetStatusBilingualLocked(L"已开启: 昼夜金属反光与柔光",
+                                         L"Enabled: ToD Metal Sheen & Wrap");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 昼夜解析 IBL 金属反光 + 人物柔光 [N5]",
-                                         L"Disabled: ToD Analytical IBL Sheen & Wrap [N5]");
+                SetStatusBilingualLocked(L"已关闭: 昼夜金属反光与柔光",
+                                         L"Disabled: ToD Metal Sheen & Wrap");
             }
             break;
         }
         case HitTargetKind::FilterOff:
             SetP2FilterPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"画面风格滤镜已设为: 关闭",
-                                     L"Visual Style Filter set to: Off");
+            SetStatusBilingualLocked(L"风格滤镜: 关闭",
+                                     L"Style Filter: Off");
             break;
         case HitTargetKind::FilterHob:
             SetP2FilterPreset(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"画面风格滤镜已设为: Hob 明快",
-                                     L"Visual Style Filter set to: Hob Vibrant");
+            SetStatusBilingualLocked(L"风格滤镜: Hob 明快",
+                                     L"Style Filter: Hob Vibrant");
             break;
         case HitTargetKind::FilterDark:
             SetP2FilterPreset(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"画面风格滤镜已设为: 暗黑胶片",
-                                     L"Visual Style Filter set to: Dark Film");
+            SetStatusBilingualLocked(L"风格滤镜: 暗黑胶片",
+                                     L"Style Filter: Dark Film");
             break;
         case HitTargetKind::LutOff:
             SetP2LutPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色已设为: 关闭",
-                                     L"3D LUT Color Grading set to: Off");
+            SetStatusBilingualLocked(L"3D LUT 调色: 关闭",
+                                     L"3D LUT Grading: Off");
             break;
         case HitTargetKind::LutTealOrange:
             SetP2LutPreset(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色已设为: 映画暖青 (Teal & Orange)",
-                                     L"3D LUT Color Grading set to: Teal & Orange");
+            SetStatusBilingualLocked(L"3D LUT 调色: 映画暖青",
+                                     L"3D LUT Grading: Teal & Orange");
             break;
         case HitTargetKind::LutColdNordic:
             SetP2LutPreset(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"3D LUT 调色已设为: 冷峻史诗 (Cold Nordic)",
-                                     L"3D LUT Color Grading set to: Cold Nordic");
+            SetStatusBilingualLocked(L"3D LUT 调色: 冷峻史诗",
+                                     L"3D LUT Grading: Cold Nordic");
             break;
         case HitTargetKind::LutCustomCube:
             SetP2LutPreset(3);
             g_panel.active_custom_slot = -1;
             if (IsP2CustomCubeLutLoaded()) {
-                SetStatusBilingualLocked(L"3D LUT 已载入: <游戏根目录>\\TL2_CustomLUT.cube",
-                                         L"3D LUT loaded: <GameRoot>\\TL2_CustomLUT.cube");
+                SetStatusBilingualLocked(L"3D LUT 已载入: TL2_CustomLUT.cube",
+                                         L"3D LUT loaded: TL2_CustomLUT.cube");
             } else {
-                SetStatusBilingualLocked(L"未找到文件: 请将 3D .cube 改名为 TL2_CustomLUT.cube 放游戏根目录",
-                                         L"Not found: Rename 3D .cube to TL2_CustomLUT.cube in game root");
+                SetStatusBilingualLocked(L"未找到文件: 请放 TL2_CustomLUT.cube 到游戏根目录",
+                                         L"Not found: Place TL2_CustomLUT.cube in game root");
             }
             break;
         case HitTargetKind::SmaaOff:
             SetSmaaMode(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿已设为: 关闭 (原生边缘)",
-                                     L"Anti-Aliasing set to: Off");
+            SetStatusBilingualLocked(L"抗锯齿: 关闭",
+                                     L"Anti-Aliasing: Off");
             break;
         case HitTargetKind::SmaaColor:
             SetSmaaMode(1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿已设为: Color (极速色彩边缘检测, 0.2ms)",
-                                     L"Anti-Aliasing set to: Color Edge Detection (0.2ms)");
+            SetStatusBilingualLocked(L"抗锯齿: 色彩 (Color)",
+                                     L"Anti-Aliasing: Color");
             break;
         case HitTargetKind::SmaaDepthColor:
             SetSmaaMode(2);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"抗锯齿已设为: Depth+Color (二阶线性深度双检, 极致平滑)",
-                                     L"Anti-Aliasing set to: Depth+Color (2nd-Order Depth Dual)");
+            SetStatusBilingualLocked(L"抗锯齿: 深度+色彩 (双检)",
+                                     L"Anti-Aliasing: Depth+Color");
             break;
         case HitTargetKind::ToggleWeatherRain: {
             const bool next = ToggleWeatherRainEnabled();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 雨天湿地倒影 (地面动态水坑与波纹)",
-                                         L"Enabled: Rain & Wet Ground Reflections (Puddles)");
+                SetStatusBilingualLocked(L"已开启: 雨天湿地倒影",
+                                         L"Enabled: Rain & Wet Ground");
             } else {
                 SetStatusBilingualLocked(L"已关闭: 雨天湿地倒影",
-                                         L"Disabled: Rain & Wet Ground Reflections");
+                                         L"Disabled: Rain & Wet Ground");
             }
             break;
         }
@@ -1895,47 +1847,47 @@ void HandleHitClickLocked(int hit_idx) {
             SetTimeOfDayLocked(false);
             SetTimeOfDayHours(-1);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"游戏时间已恢复为: 自然昼夜循环",
-                                     L"Time of day restored to: Auto day/night cycle");
+            SetStatusBilingualLocked(L"昼夜时间: 自然循环",
+                                     L"Time of Day: Auto");
             break;
         }
         case HitTargetKind::TimeDawn: {
             SetTimeOfDayHours(6);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"游戏时间已设定为: 清晨黎明 (06:00)",
-                                     L"Game time set to: Dawn (06:00)");
+            SetStatusBilingualLocked(L"昼夜时间: 清晨 06:00",
+                                     L"Time of Day: Dawn 06:00");
             break;
         }
         case HitTargetKind::TimeNoon: {
             SetTimeOfDayHours(12);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"游戏时间已设定为: 正午日光 (12:00)",
-                                     L"Game time set to: Noon (12:00)");
+            SetStatusBilingualLocked(L"昼夜时间: 正午 12:00",
+                                     L"Time of Day: Noon 12:00");
             break;
         }
         case HitTargetKind::TimeDusk: {
             SetTimeOfDayHours(18);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"游戏时间已设定为: 傍晚黄昏 (18:00)",
-                                     L"Game time set to: Dusk (18:00)");
+            SetStatusBilingualLocked(L"昼夜时间: 黄昏 18:00",
+                                     L"Time of Day: Dusk 18:00");
             break;
         }
         case HitTargetKind::TimeMidnight: {
             SetTimeOfDayHours(24);
             SetTimeOfDayLocked(true);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"游戏时间已设定为: 深夜午夜 (24:00)",
-                                     L"Game time set to: Midnight (24:00)");
+            SetStatusBilingualLocked(L"昼夜时间: 午夜 24:00",
+                                     L"Time of Day: Midnight 24:00");
             break;
         }
         case HitTargetKind::InkOff: {
             SetInkPreset(0);
             g_panel.active_custom_slot = -1;
-            SetStatusBilingualLocked(L"手绘实体剪影描边已关闭",
-                                     L"Stylized Silhouette Ink disabled");
+            SetStatusBilingualLocked(L"手绘描边: 关闭",
+                                     L"Stylized Ink: Off");
             break;
         }
         case HitTargetKind::InkFine:
@@ -1948,12 +1900,12 @@ void HandleHitClickLocked(int hit_idx) {
             SetInkWeightPct(r.weight);
             SetInkTintMode(r.tint);
             g_panel.active_custom_slot = -1;
-            const wchar_t* names_zh[3] = {L"精致细线 (55%·100%)", L"手绘标准 (80%·150%)", L"美漫粗墨 (100%·200%)"};
-            const wchar_t* names_en[3] = {L"Fine Ink (55%·100%)", L"Hand-Drawn (80%·150%)", L"Comic Bold (100%·200%)"};
+            const wchar_t* names_zh[3] = {L"精致细线", L"手绘标准", L"美漫粗墨"};
+            const wchar_t* names_en[3] = {L"Fine Ink", L"Hand-Drawn", L"Comic Bold"};
             wchar_t msg_zh[96] = {};
             wchar_t msg_en[96] = {};
-            swprintf_s(msg_zh, L"手绘描边风格已切换: %ls", names_zh[p - 1]);
-            swprintf_s(msg_en, L"Stylized Ink preset: %ls", names_en[p - 1]);
+            swprintf_s(msg_zh, L"手绘描边: %ls", names_zh[p - 1]);
+            swprintf_s(msg_en, L"Stylized Ink: %ls", names_en[p - 1]);
             SetStatusBilingualLocked(msg_zh, msg_en);
             break;
         }
@@ -1967,12 +1919,12 @@ void HandleHitClickLocked(int hit_idx) {
                 SetInkPreset(DetectMatchingInkPreset(GetInkSilhouettePct(), GetInkWeightPct(), mode));
             }
             g_panel.active_custom_slot = -1;
-            const wchar_t* tints_zh[4] = {L"自适应地图色", L"暖褐手绘墨", L"冷靛墨水", L"暗黑炭墨"};
-            const wchar_t* tints_en[4] = {L"Adaptive Map Hue", L"Warm Sepia", L"Cool Indigo", L"Charcoal"};
+            const wchar_t* tints_zh[4] = {L"自适应色", L"暖褐墨", L"冷靛墨", L"暗炭墨"};
+            const wchar_t* tints_en[4] = {L"Adaptive", L"Warm Sepia", L"Cool Indigo", L"Charcoal"};
             wchar_t msg_zh[96] = {};
             wchar_t msg_en[96] = {};
-            swprintf_s(msg_zh, L"墨水色调已设为: %ls", tints_zh[mode]);
-            swprintf_s(msg_en, L"Ink tint set to: %ls", tints_en[mode]);
+            swprintf_s(msg_zh, L"墨水色调: %ls", tints_zh[mode]);
+            swprintf_s(msg_en, L"Ink Tint: %ls", tints_en[mode]);
             SetStatusBilingualLocked(msg_zh, msg_en);
             break;
         }
@@ -1980,11 +1932,11 @@ void HandleHitClickLocked(int hit_idx) {
             const bool next = TogglePhase3Curvature();
             g_panel.active_custom_slot = -1;
             if (next) {
-                SetStatusBilingualLocked(L"已开启: 3D 几何曲率干刷提边 + 几何高光抗闪烁",
-                                         L"Enabled: 3D Geometric Curvature Dry-Brush & Specular AA");
+                SetStatusBilingualLocked(L"已开启: 3D 曲率提边",
+                                         L"Enabled: 3D Curvature Edge");
             } else {
-                SetStatusBilingualLocked(L"已关闭: 3D 几何曲率干刷提边 + 几何高光抗闪烁",
-                                         L"Disabled: 3D Geometric Curvature Dry-Brush & Specular AA");
+                SetStatusBilingualLocked(L"已关闭: 3D 曲率提边",
+                                         L"Disabled: 3D Curvature Edge");
             }
             break;
         }
@@ -2054,6 +2006,32 @@ void HandleHitClickLocked(int hit_idx) {
             wchar_t msg_en[64] = {};
             swprintf_s(msg_zh, L"已保存当前配置至 预设 %d", slot + 1);
             swprintf_s(msg_en, L"Saved current settings to Slot %d", slot + 1);
+            SetStatusBilingualLocked(msg_zh, msg_en);
+            break;
+        }
+        case HitTargetKind::CustomClear0:
+        case HitTargetKind::CustomClear1:
+        case HitTargetKind::CustomClear2:
+        case HitTargetKind::CustomClear3:
+        case HitTargetKind::CustomClear4:
+        case HitTargetKind::CustomClear5:
+        case HitTargetKind::CustomClear6:
+        case HitTargetKind::CustomClear7:
+        case HitTargetKind::CustomClear8:
+        case HitTargetKind::CustomClear9: {
+            const int slot = static_cast<int>(kind) - static_cast<int>(HitTargetKind::CustomClear0);
+            if (!g_panel.presets[static_cast<size_t>(slot)].used) {
+                return;
+            }
+            g_panel.presets[static_cast<size_t>(slot)].used = false;
+            g_panel.presets[static_cast<size_t>(slot)].cfg = VisualConfig{};
+            if (g_panel.active_custom_slot == slot) {
+                g_panel.active_custom_slot = -1;
+            }
+            wchar_t msg_zh[64] = {};
+            wchar_t msg_en[64] = {};
+            swprintf_s(msg_zh, L"已清空 预设 %d", slot + 1);
+            swprintf_s(msg_en, L"Cleared Slot %d", slot + 1);
             SetStatusBilingualLocked(msg_zh, msg_en);
             break;
         }
@@ -2247,7 +2225,7 @@ LRESULT CALLBACK PanelHookWndProc(
                                     ApplyEffectStrengthByIndex(s_idx, PctFromTrackXForSlider(s_idx, local_x));
                                 }
                             } else if (kind == HitTargetKind::SliderTime) {
-                                if (local_x <= kSliderTrackRight + 8) {
+                                if (local_x >= kSliderTrackLeft - 8 && local_x <= kSliderTrackRight + 8) {
                                     g_panel.active_slider_index = kSliderTimeIndex;
                                     need_set_capture = true;
                                     const int h = HourFromTrackX(local_x);
@@ -2558,6 +2536,20 @@ bool ApplyCustomPreset(int slot_index) {
     if (!slot.used) return false;
     ApplyVisualConfigToEngine(slot.cfg);
     g_panel.active_custom_slot = slot_index;
+    g_panel.dirty = true;
+    return SaveConfigFileLocked(nullptr);
+}
+
+bool ClearCustomPreset(int slot_index) {
+    if (slot_index < 0 || slot_index >= kCustomPresetCount) return false;
+    std::lock_guard<std::mutex> lock(g_panel.mutex);
+    PresetSlot& slot = g_panel.presets[static_cast<size_t>(slot_index)];
+    if (!slot.used) return false;
+    slot.used = false;
+    slot.cfg = VisualConfig{};
+    if (g_panel.active_custom_slot == slot_index) {
+        g_panel.active_custom_slot = -1;
+    }
     g_panel.dirty = true;
     return SaveConfigFileLocked(nullptr);
 }

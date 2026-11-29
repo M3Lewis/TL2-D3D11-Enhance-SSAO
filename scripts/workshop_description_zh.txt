@@ -1,0 +1,68 @@
+[h1]《火炬之光2》D3D11 画质增强与 SSAO 插件[/h1]
+
+[b]作者：[/b]M3Lewis
+[b]开源仓库：[/b]https://github.com/M3Lewis/TL2-D3D11-Enhance-SSAO
+
+面向 2026 64 位 Direct3D 11 版《火炬之光2》的纯原生 C++ 引擎级画质增强插件，无需 ReShade / ENB 外部注入，内置 SSAO、接触阴影（SSCS）、水面反射（SSR）、SMAA 1x 抗锯齿、手绘实体描边、3D 曲率干刷提边、3D LUT 电影调色、雨天湿地/昼夜控制，以及全新精简的 [b][F8][/b] 实时控制面板。
+
+[h2]安装方式与兼容性[/h2]
+订阅本 MOD 后，请先[b]启动一次游戏[/b]，独立安装程序将自动释放至：
+[code]<我的文档>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe[/code]
+
+运行 [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] 即可[b]一键校验、安装、更新或无损还原[/b]。因 Steam 创意工坊限制直接分发可执行文件，本 MOD 通过订阅包在首次进游戏时安全释放安装器至上述文档目录。
+
+[list]
+[*][b]版本兼容性：[/b]适用于 2026 x64 D3D11 版《火炬之光2》（全面支持 Steam [b]public_beta[/b] 及最新 64 位版本，支持动态符号解析与特征码回退，抗小版本更新）。
+[*][b]PE 安全校验：[/b]安装前自动校验 [u]OgreMain.dll[/u]、[u]RenderSystem_Direct3D11.dll[/u] 与 [u]OgreGUIRenderer.dll[/u]，自动拦截不兼容的旧版 32 位 D3D9 客户端。
+[/list]
+
+[h2]一、游戏内 [F8] 实时画质面板[/h2]
+游戏内随时按 [b]F8[/b] 呼出紧凑双页悬浮面板（按 [b]F8[/b] 或 [b]ESC[/b] 关闭），所有改动[b]下一帧实时生效[/b]，并自动保存至 [u]<游戏目录>\TL2_RouteB_Config.ini[/u]。
+[list]
+[*][b]中英双语秒切：[/b]点击标题栏 [b][中][/b] / [b][EN][/b] 随时切换界面语言并自动记忆。
+[*][b]便捷滑块交互：[/b]支持左键拖拽、悬停滚轮微调（[b]±5%[/b]，按住 [b]Shift[/b] 为 [b]±10%[/b]）、右键单击滑块一键归位默认。
+[/list]
+
+[h3]第 1 页 — 预设 · 核心画质[/h3]
+[list]
+[*][b]内置预设（首页顶部一键直达）：[/b][i]全开高清[/i] / [i]暗黑地牢[/i] / [i]纯原版[/i]。
+[*][b]10 个自定义预设槽位：[/b]点击槽位加载、点击 [b][保存][/b] 覆盖保存全部光影/调色/描边/曲率/天气参数，点击 [b][×][/b] 可独立清空单个预设（不影响当前已生效画面）。
+[*][b]9 项核心画质开关（均配 0%–200% 强度滑块 + 强度归位 / 全开 / 全关）：[/b]
+  1. 材质法线与边缘光
+  2. 16x 各向异性过滤与动态点光
+  3. 微法线 / GGX 物理高光 / 纹理自发光（自动识别配套 [u]_tl2n[/u] / [u]_tl2s[/u] 贴图）
+  4. 昼夜金属反光与人物柔光
+  5. 环境光遮蔽（SSAO）
+  6. 接触阴影（SSCS）
+  7. 软粒子平滑（消除火焰与光晕的几何硬切线）
+  8. 空气透视与光学暗角
+  9. 水面与湿地反射（SSR，含自适应步进防条纹与动态波纹）
+[/list]
+
+[h3]第 2 页 — 调色 · 描边 · 天气[/h3]
+[list]
+[*][b]风格滤镜：[/b][i]关闭[/i] / [i]Hob 明快[/i] / [i]暗黑胶片[/i]（带独立强度滑块）。
+[*][b]3D LUT 调色：[/b][i]关闭[/i] / [i]映画暖青[/i] / [i]冷峻史诗[/i] / [i]外部 .cube[/i]（带独立强度滑块）。将任意 Adobe 3D LUT 改名为 [u]TL2_CustomLUT.cube[/u] 放入游戏根目录即可启用并支持热重载。
+[*][b]抗锯齿（SMAA 1x）：[/b][i]关闭[/i] / [i]色彩 (Color)[/i] / [i]深度+色彩 (双检)[/i]——精准平滑 3D 模型轮廓，UI 文字保持锐利。
+[*][b]手绘描边：[/b][i]关闭[/i] / [i]精致细线[/i] / [i]手绘标准[/i] / [i]美漫粗墨[/i]，配 4 种真显色墨水（[i]自适应色[/i] / [i]暖褐墨[/i] / [i]冷靛墨[/i] / [i]暗炭墨[/i]）及独立轮廓强度、笔触粗细滑块，不污染特效与界面。
+[*][b]3D 曲率提边：[/b]自动给建筑石柱、铠甲折角与武器棱线刷出立体倒角提亮与高光抗闪烁，并支持调节微凹槽阴影压暗深度。
+[*][b]天气与昼夜时间：[/b]支持雨天湿地倒影开关与强度调节，以及 24 小时昼夜时间滑块与 5 档快捷时间（[i]自然[/i] / [i]清晨 06[/i] / [i]正午 12[/i] / [i]黄昏 18[/i] / [i]午夜 24[/i]）。
+[/list]
+
+[h2]二、安装释放清单与 100% 无损卸载[/h2]
+安装器为绿色独立单文件，仅向游戏目录释放 [b]17 个文件[/b]：
+[list]
+[*][b]游戏根目录（1 个）：[/b][u]Plugin_TL2_DX11_Enhance_SSAO.dll[/u]（全部后处理通道、DXBC 字节码缓存、底层 Hook 与 F8 面板原生内建）。
+[*][b]programs 目录新增（10 个，卸载时彻底清理）：[/b]
+[code]programs\Copy_ps.hlsl, SimpleUI.program, Phase3_Scene.program
+programs\hlsl4\Copy_ps.hlsl, SimpleUI_vs.hlsl, SimpleUI_ps.hlsl, DiffPass_ps.hlsl, SkinnedDiff_ps.hlsl, LightPass_ps.hlsl, RimLit_ps.hlsl[/code]
+[*][b]programs 目录覆盖原版（6 个，首次安装自动备份）：[/b]
+[code]programs\RenderScale.material, shaders.program
+programs\hlsl4\skinning.hlsl, Fxaa_ps.hlsl, BrightBloom2_ps20.hlsl, Bloom2_ps20.hlsl[/code]
+[*][b]首次无损备份：[/b]首次安装会将原版配置与上述 6 个原版着色器逐字节备份至 [u]<游戏目录>\TL2_DX11_Enhance_Backup[/u]，绝不二次覆盖已有备份。
+[/list]
+
+[quote][b]随时 100% 逐字节还原未修改原版：[/b]
+重新运行 [u]TL2_DX11_Enhance_SSAO_Setup.exe[/u] 点击[b]「卸载并还原原版」[/b]，或在命令行执行：
+[code]TL2_DX11_Enhance_SSAO_Setup.exe --uninstall "<游戏目录>"[/code]
+即可彻底移除插件与新增文件，并从备份目录原样恢复全部原始游戏文件。[/quote]

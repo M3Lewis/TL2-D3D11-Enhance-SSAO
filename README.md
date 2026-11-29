@@ -1,7 +1,7 @@
 # Torchlight II D3D11 Graphics & SSAO Enhancement Mod (2026 x64)
 
-> 纯原生 64 位 Direct3D 11 现代管线与 SSAO / SSCS / 实时水面反射 (SSR) / 3D LUT 光影增强插件与双语安装器。  
-> Native 64-bit Direct3D 11 engine plugin with SSAO, SSCS contact shadows, SSR water reflections, 3D LUT color grading, and in-game F8 configuration panel.
+> 纯原生 64 位 Direct3D 11 现代管线与 SSAO / SSCS / 水面反射 (SSR) / SMAA / 手绘描边 / 3D 曲率提边 / 3D LUT 光影增强插件与双语安装器。  
+> Native 64-bit Direct3D 11 engine plugin with SSAO, SSCS contact shadows, SSR water reflections, SMAA 1x, stylized silhouette ink, 3D curvature beveling, 3D LUT grading, weather/time control, and in-game F8 configuration panel.
 
 - **Author / 作者**: M3Lewis
 - **Steam Workshop / 创意工坊**: [Item ID: 3840921717](https://steamcommunity.com/sharedfiles/filedetails/?id=3840921717)
@@ -32,15 +32,18 @@
 6. **SMAA 1x Ultra Anti-Aliasing (次世代超清抗锯齿)**:
    - Full implementation of official SMAA 1x with 45° diagonal detection (`SMAACalculateDiagWeights`), tailor-made for Torchlight II's isometric view.
    - Ultra preset with 32 straight / 16 diagonal search steps, relaxed corner rounding for curved geometry, and sub-pixel edge smoothing.
-7. **In-Game F8 Real-Time Configuration Panel ([F8] 游戏内实时控制台)**:
-   - Press **`[F8]`** in-game anytime to bring up the transparent interactive control panel.
-   - Real-time `0% ~ 200%` intensity sliders for all visual passes with sub-millisecond latency.
-   - One-click presets: `Full HD+` / `Dark Dungeon` / `Vanilla` + **10 custom preset slots**.
+7. **Stylized Silhouette Ink & 3D Curvature Edge (手绘实体描边与 3D 曲率干刷提边)**:
+   - Projective 2nd-order depth dual-source outline ink (`Fine Ink`, `Hand-Drawn`, `Comic Bold`) with 4 true-color ink tints and zero UI/particle bleed.
+   - Zero-fetch 3D geometric curvature dry-brush bevel highlights, energy-preserving Specular AA, and dual-source concave crevice darkening.
+8. **In-Game F8 Real-Time Configuration Panel ([F8] 游戏内实时控制台)**:
+   - Press **`[F8]`** in-game anytime to open the compact `600 × 632` 2-tab interactive control panel.
+   - **Tab 1 (`Presets & Core`)**: Built-in presets (`Full HD+` / `Dark Dungeon` / `Vanilla`) + **10 custom preset slots** (one-click load, `[Save]`, and `[×]` single-slot clear) right at the top, followed by 9 core render toggles with `0%–200%` sliders.
+   - **Tab 2 (`Style · Ink · Weather`)**: Style Filter, 3D LUT, SMAA 1x, Stylized Ink, 3D Curvature Edge, Rain Wetness, and 24h Time-of-Day control.
    - Instant bilingual `[中]` / `[EN]` UI toggle.
-8. **Color Grading & 3D LUT (电影级色彩分级)**:
+9. **Color Grading & 3D LUT (电影级色彩分级)**:
    - Built-in `Hob Vibrant` (high-saturation magical fantasy) and `Dark Film` (cinematic low-saturation).
    - Place any Adobe 3D `.cube` file named `TL2_CustomLUT.cube` in the game root directory to load external LUTs.
-9. **Lossless Backup & 1-Click Restore (100% 无损安全备份与原版还原)**:
+10. **Lossless Backup & 1-Click Restore (100% 无损安全备份与原版还原)**:
    - Standalone bilingual installer `TL2_DX11_Enhance_SSAO_Setup.exe` automatically backs up vanilla shaders and configs to `TL2_DX11_Enhance_Backup\`.
    - Click "Uninstall & Restore Vanilla" anytime to restore the game to 100% byte-for-byte vanilla state.
 

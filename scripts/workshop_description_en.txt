@@ -1,0 +1,68 @@
+[h1]Torchlight II D3D11 Graphics Enhancement & SSAO Plugin[/h1]
+
+[b]Author:[/b] M3Lewis
+[b]GitHub Source:[/b] https://github.com/M3Lewis/TL2-D3D11-Enhance-SSAO
+
+A native 64-bit Direct3D 11 rendering plugin for modern Torchlight II (x64 D3D11) — zero ReShade/ENB overhead, complete with SSAO, contact shadows (SSCS), water/puddle SSR, SMAA 1x anti-aliasing, stylized silhouette ink, 3D curvature dry-brush beveling, 3D LUT grading, dynamic rain/time-of-day control, and a compact in-game [b][F8][/b] real-time panel.
+
+[h2]Installation & Compatibility[/h2]
+After subscribing to this mod on Steam Workshop, [b]launch the game once[/b]. The standalone installer will be extracted to:
+[code]<Documents>\My Games\Runic Games\Torchlight 2\TL2_DX11_Enhance_SSAO_Setup.exe[/code]
+
+Run [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] to [b]verify, install, update, or cleanly uninstall[/b] with one click. Because Steam Workshop restricts direct [u].exe[/u] distribution, this mod deploys the installer safely into your local Documents folder on first launch.
+
+[list]
+[*][b]Engine Compatibility:[/b] Built for 2026 x64 D3D11 Torchlight II (verified on modern 64-bit builds and Steam [b]public_beta[/b], resilient to minor engine updates via dynamic symbol & signature resolution).
+[*][b]PE Safety Guard:[/b] Automatically validates [u]OgreMain.dll[/u], [u]RenderSystem_Direct3D11.dll[/u], and [u]OgreGUIRenderer.dll[/u] and blocks incompatible legacy 32-bit D3D9 clients.
+[/list]
+
+[h2]1. In-Game [F8] Real-Time Graphics Panel[/h2]
+Press [b]F8[/b] anytime in-game to toggle the compact 2-tab floating control panel ([b]F8[/b] or [b]ESC[/b] to close). Every change takes effect on the [b]very next frame[/b] and saves automatically to [u]<GameDir>\TL2_RouteB_Config.ini[/u].
+[list]
+[*][b]Instant Bilingual UI:[/b] Switch between [b]English[/b] and [b]Simplified Chinese[/b] right from the title bar.
+[*][b]Intuitive Slider Controls:[/b] Drag, scroll mouse wheel ([b]±5%[/b], or [b]Shift + Wheel ±10%[/b]), or right-click any slider to reset to default.
+[/list]
+
+[h3]Tab 1 — Presets & Core[/h3]
+[list]
+[*][b]Built-in Presets (Top of Page 1):[/b] One-click switch between [i]Full HD+[/i], [i]Dark Dungeon[/i], and [i]Vanilla[/i].
+[*][b]10 Custom Preset Slots:[/b] Click a slot to load, [b][Save][/b] to store all lighting/style/ink/weather settings, or [b][×][/b] to clear an individual slot without altering your current visuals.
+[*][b]9 Core Real-Time Render Effects (with 0%–200% Sliders + Reset / All On / All Off):[/b]
+  1. Surface Normals & Rim Lighting
+  2. 16x Anisotropic Filtering & Dynamic Point Lights
+  3. Micro-Normals / GGX Specular / Emissive (with automatic [u]_tl2n[/u] / [u]_tl2s[/u] companion map loading)
+  4. Time-of-Day Analytical Metal Sheen & Character Wrap Lighting
+  5. Screen-Space Ambient Occlusion (SSAO)
+  6. Screen-Space Contact Shadows (SSCS)
+  7. Screen-Space Soft Particles (smooths fire & spell clipping seams)
+  8. Aerial Perspective Fog & Optical Vignette
+  9. Water & Wet Ground Reflections (SSR with adaptive raymarching & living water ripples)
+[/list]
+
+[h3]Tab 2 — Style · Ink · Weather[/h3]
+[list]
+[*][b]Style Filters:[/b] [i]Off[/i] / [i]Hob Vibrant[/i] / [i]Dark Film[/i] + intensity slider.
+[*][b]3D LUT Color Grading:[/b] [i]Off[/i] / [i]Teal & Orange[/i] / [i]Cold Nordic[/i] / [i]Custom .cube[/i] + intensity slider. Drop any standard Adobe 3D LUT named [u]TL2_CustomLUT.cube[/u] in the game root directory for instant hot-reload.
+[*][b]SMAA 1x Anti-Aliasing:[/b] [i]Off[/i] / [i]Color[/i] / [i]Depth+Color[/i] — smooths 3D silhouettes while keeping HUD text razor-sharp.
+[*][b]Stylized Silhouette Ink:[/b] [i]Off[/i] / [i]Fine Ink[/i] / [i]Hand-Drawn[/i] / [i]Comic Bold[/i] + 4 true-color ink tints ([i]Adaptive[/i], [i]Warm Sepia[/i], [i]Cool Indigo[/i], [i]Charcoal[/i]) + Outline Strength & Stroke Weight sliders (zero UI or particle bleed).
+[*][b]3D Curvature Edge:[/b] Geometric bevel dry-brush highlight + energy-preserving Specular AA + Concave Crevice Darkening for armor seams and stonework.
+[*][b]Weather & Time of Day:[/b] Rain & Wet Ground reflections toggle/slider, plus continuous 24h Time-of-Day slider and quick presets ([i]Auto[/i], [i]Dawn 06[/i], [i]Noon 12[/i], [i]Dusk 18[/i], [i]Night 24[/i]).
+[/list]
+
+[h2]2. Package Contents & 100% Lossless Uninstall[/h2]
+The standalone installer deploys [b]17 files[/b] in total:
+[list]
+[*][b]Game Root (1 file):[/b] [u]Plugin_TL2_DX11_Enhance_SSAO.dll[/u] (all post-processing passes, DXBC cache, hook engine, and F8 panel compiled natively inside).
+[*][b]Added in programs\ (10 files, deleted cleanly on uninstall):[/b]
+[code]programs\Copy_ps.hlsl, SimpleUI.program, Phase3_Scene.program
+programs\hlsl4\Copy_ps.hlsl, SimpleUI_vs.hlsl, SimpleUI_ps.hlsl, DiffPass_ps.hlsl, SkinnedDiff_ps.hlsl, LightPass_ps.hlsl, RimLit_ps.hlsl[/code]
+[*][b]Overwritten in programs\ (6 files, auto-backed up before first install):[/b]
+[code]programs\RenderScale.material, shaders.program
+programs\hlsl4\skinning.hlsl, Fxaa_ps.hlsl, BrightBloom2_ps20.hlsl, Bloom2_ps20.hlsl[/code]
+[*][b]First-Time Lossless Backup:[/b] All original configs and overwritten shaders are preserved byte-for-byte in [u]<GameDir>\TL2_DX11_Enhance_Backup[/u].
+[/list]
+
+[quote][b]Restore 100% Byte-for-Byte Vanilla Anytime:[/b]
+Run [u]TL2_DX11_Enhance_SSAO_Setup.exe[/u] and click [b]Uninstall & Restore Vanilla[/b], or execute:
+[code]TL2_DX11_Enhance_SSAO_Setup.exe --uninstall "<GameDirectory>"[/code]
+All plugin files are removed and original game files are restored intact from backup.[/quote]

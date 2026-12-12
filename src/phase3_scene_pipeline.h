@@ -24,6 +24,8 @@ struct Phase3Stats {
     uint64_t sampler_af_upgrades = 0;
     uint64_t p1_soft_shader_patches = 0;
     uint64_t p1_soft_particle_binds = 0;
+    uint64_t pass_cache_hits = 0;
+    uint64_t pass_cache_misses = 0;
     bool hooked = false;
     bool sampler_hooked = false;
     bool shared_params_ready = false;
@@ -299,6 +301,8 @@ inline bool IsLevelPresentWarmupReady(
 }
 
 void NotifyMainSwapBuffersPresented();
+void RefreshPhase3FrameSnapshot();
+void SetPhase3AuxRttScope(bool active);
 bool IsCurrentLevelWarmedUp();
 ActiveLayoutKind GetActiveLayoutKind();
 uint64_t GetMainPresentSeq();

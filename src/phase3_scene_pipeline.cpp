@@ -5,6 +5,7 @@
 #include <d3d11.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -17,6 +18,7 @@
 #include <unordered_map>
 
 #include "fixed_func_manual_uniforms.h"
+#include "frame_profiler.h"
 #include "hlsl_cbuffer_fastpath.h"
 #include "hook_utils.h"
 #include "render_hook_manager.h"
@@ -41,6 +43,8 @@ constexpr char kSymSceneMgrSetPass[] =
     "?_setPass@SceneManager@Ogre@@UEAAPEBVPass@2@PEBV32@_N1@Z";
 constexpr char kSymOgreLogMessage[] =
     "?logMessage@Log@Ogre@@QEAAXAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@W4LogMessageLevel@2@_N@Z";
+constexpr char kSymPassDtor[] = "??1Pass@Ogre@@UEAA@XZ";
+constexpr char kSymPassGetHash[] = "?getHash@Pass@Ogre@@QEBAIXZ";
 
 // Verified D3D11RenderSystem / D3D11Texture offsets
 constexpr uintptr_t kRsOffDeviceContext = 0x03D0;
@@ -97,6 +101,8 @@ constexpr uint8_t kExpectedRenderDraw[24] = {
     0xFF, 0x50, 0x68};
 constexpr uint8_t kExpectedOgreLogMessage[16] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x70, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60};
+constexpr uint8_t kExpectedPassDtor[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20};
 
 // Ogre ABI compatible POD layouts (MSVC x64 /MD)
 struct OgreSharedPtr {
@@ -157,11 +163,26 @@ enum class PassArchetype {
     RimLit3Cube,
 };
 
+struct ExplicitPsOffsets {
+    int32_t p3_flags = -1;
+    int32_t p3_flags2 = -1;
+    int32_t p3_enhance = -1;
+    int32_t p3_ibl_sky = -1;
+    int32_t p3_curvature = -1;
+    int32_t fog_color = -1;
+    int32_t fog_start = -1;
+    int32_t fog_end = -1;
+    int32_t fog_density = -1;
+    int32_t alpha_reject = -1;
+    bool resolved = false;
+};
+
 struct ExplicitProgramSlot {
     const char* program_name = nullptr;
     OgreSharedPtr resource_sp{};
     OgreSharedPtr params_sp{};
     uintptr_t delegate = 0;
+    ExplicitPsOffsets offsets{};
     bool attempted = false;
     bool ready = false;
 };
@@ -201,6 +222,7 @@ using PassGetStringFn = const std::string&(__fastcall*)(const void* pass);
 using PassGetFpParamsFn = OgreSharedPtr*(__fastcall*)(const void* pass, OgreSharedPtr* out_sp);
 using PassGetBoolFn = bool(__fastcall*)(const void* pass);
 using PassGetU16Fn = uint16_t(__fastcall*)(const void* pass);
+using PassGetU32Fn = uint32_t(__fastcall*)(const void* pass);
 using PassGetTusFn = const void*(__fastcall*)(const void* pass, uint16_t index);
 using PassGetIntFn = int(__fastcall*)(const void* pass);
 using PassGetU8Fn = uint8_t(__fastcall*)(const void* pass);
@@ -253,6 +275,7 @@ struct OgreApiTable {
     PassGetStringFn pass_get_fp_name = nullptr;
     PassGetFpParamsFn pass_get_fp_params = nullptr;
     PassGetU16Fn pass_get_num_tus = nullptr;
+    PassGetU32Fn pass_get_hash = nullptr;
     PassGetTusFn pass_get_tus = nullptr;
     PassGetIntFn pass_get_alpha_reject_func = nullptr;
     PassGetU8Fn pass_get_alpha_reject_val = nullptr;
@@ -300,9 +323,11 @@ Phase3Toggles g_toggles{};
 Phase3LogFn g_log = nullptr;
 
 using OgreLogMessageFn = void(__fastcall*)(void* self, const void* msvc_str_msg, int lml, uint8_t mask_debug);
+using PassDtorFn = void(__fastcall*)(void* pass);
 
 Detour64 g_detour_get_sampler;
 Detour64 g_detour_set_pass;
+Detour64 g_detour_pass_dtor;
 Detour64 g_detour_ogre_log;
 Detour64 g_detour_get_shader_src;
 Detour64 g_detour_set_ff_params;
@@ -312,9 +337,62 @@ RawPatch64 g_patch_render_draw;
 
 GetOrCreateSamplerStateFn g_orig_get_sampler = nullptr;
 SceneMgrSetPassFn g_orig_set_pass = nullptr;
+PassDtorFn g_orig_pass_dtor = nullptr;
 OgreLogMessageFn g_orig_ogre_log = nullptr;
 GetFfShaderSourceFn g_orig_get_shader_src = nullptr;
 SetFfProgramsParamsFn g_orig_set_ff_params = nullptr;
+
+constexpr size_t kPassEpochBuckets = 64;
+std::array<std::atomic<uint64_t>, kPassEpochBuckets> g_pass_dtor_epoch{};
+std::atomic<bool> g_pass_dtor_hooked{false};
+std::atomic<uint64_t> g_companion_cache_gen{1};
+std::atomic<uint64_t> g_pass_cache_hits{0};
+std::atomic<uint64_t> g_pass_cache_misses{0};
+thread_local bool t_in_aux_rtt = false;
+
+size_t PassEpochBucket(const void* pass) noexcept {
+    const auto p = reinterpret_cast<uintptr_t>(pass);
+    return (static_cast<size_t>(p >> 6) ^ static_cast<size_t>(p >> 14)) & (kPassEpochBuckets - 1);
+}
+
+uint64_t LoadPassBucketEpoch(const void* pass) noexcept {
+    return g_pass_dtor_epoch[PassEpochBucket(pass)].load(std::memory_order_acquire) + 1ULL;
+}
+
+void BumpAllPassBucketEpochs() noexcept {
+    for (auto& b : g_pass_dtor_epoch) {
+        b.fetch_add(1ULL, std::memory_order_release);
+    }
+}
+
+void __fastcall HookPassDtor(void* pass) {
+    if (pass) {
+        g_pass_dtor_epoch[PassEpochBucket(pass)].fetch_add(1ULL, std::memory_order_release);
+    }
+    if (g_orig_pass_dtor) {
+        g_orig_pass_dtor(pass);
+    }
+}
+
+struct Phase3FrameSnapshot {
+    bool valid = false;
+    bool is_main_menu = false;
+    bool is_warmed_up = false;
+    bool is_desert = false;
+    bool ssr_enabled = true;
+    bool enhance_enabled = true;
+    float af_scale = 1.0f;
+    float rim_scale = 1.0f;
+    float p3_scale = 1.0f;
+    float rain_wetness = 0.0f;
+    float ibl_sky[4] = {0.235f, 0.310f, 0.395f, 1.0f};
+    float curv_params[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int sp_pct = 100;
+    uint64_t present_seq = 1;
+};
+
+Phase3FrameSnapshot g_frame_snap{};
+std::atomic<uint64_t> g_frame_snap_seq{0};
 
 struct CompanionEntry {
     OgreSharedPtr norm_sp{};
@@ -335,6 +413,60 @@ ActiveCompanionBinding g_active_companion{};
 std::atomic<uint64_t> g_companion_norm_hits{0};
 std::atomic<uint64_t> g_companion_spec_hits{0};
 std::atomic<uint64_t> g_companion_draw_binds{0};
+std::atomic<uint64_t> g_ogre_log_suppressed{0};
+std::atomic<int> g_companion_lookup_mode{-1};
+std::atomic<int> g_full_ogre_log_mode{-1};
+
+bool IsCompanionLookupEnabled() {
+    int mode = g_companion_lookup_mode.load(std::memory_order_relaxed);
+    if (mode < 0) {
+        char buf[16]{};
+        const DWORD n = ::GetEnvironmentVariableA("TL2_COMPANION_MAPS", buf, static_cast<DWORD>(sizeof(buf)));
+        mode = (n > 0 && buf[0] == '1') ? 1 : 0;
+        g_companion_lookup_mode.store(mode, std::memory_order_relaxed);
+    }
+    return mode != 0;
+}
+
+bool IsFullOgreLogEnabled() {
+    int mode = g_full_ogre_log_mode.load(std::memory_order_relaxed);
+    if (mode < 0) {
+        char buf[16]{};
+        const DWORD n = ::GetEnvironmentVariableA("TL2_FULL_OGRE_LOG", buf, static_cast<DWORD>(sizeof(buf)));
+        mode = (n > 0 && buf[0] == '1') ? 1 : 0;
+        g_full_ogre_log_mode.store(mode, std::memory_order_relaxed);
+    }
+    return mode != 0;
+}
+
+bool StartsWithLiteral(std::string_view sv, std::string_view prefix) {
+    return sv.size() >= prefix.size() && sv.compare(0, prefix.size(), prefix) == 0;
+}
+
+bool ShouldSuppressVerboseOgreLog(std::string_view sv, int lml) {
+    if (sv.empty() || lml >= 3) {
+        return false;
+    }
+    if (sv.find("Error") != std::string_view::npos ||
+        sv.find("ERROR") != std::string_view::npos ||
+        sv.find("Exception") != std::string_view::npos ||
+        sv.find("WARNING") != std::string_view::npos ||
+        sv.find("Layout Chunk 0") != std::string_view::npos ||
+        sv.find("D3D11") != std::string_view::npos) {
+        return false;
+    }
+    return StartsWithLiteral(sv, "Total sounds loaded:") ||
+           StartsWithLiteral(sv, "Skeleton: Loading ") ||
+           StartsWithLiteral(sv, "Mesh: Loading ") ||
+           StartsWithLiteral(sv, "Texture: ") ||
+           StartsWithLiteral(sv, "Parsing script ") ||
+           StartsWithLiteral(sv, "Parsing scripts for resource group ") ||
+           StartsWithLiteral(sv, "Finished parsing scripts for resource group ") ||
+           StartsWithLiteral(sv, "Creating resource group ") ||
+           StartsWithLiteral(sv, "Added resource location ") ||
+           StartsWithLiteral(sv, "Initialising resource group ") ||
+           StartsWithLiteral(sv, "Uncompressed memory size is:");
+}
 
 OgreSharedPtr g_shared_per_frame_sp{};
 bool g_shared_params_init_done = false;
@@ -920,6 +1052,8 @@ struct OgreLogStringRaw {
 static_assert(sizeof(OgreLogStringRaw) == 32, "MSVC x64 std::string must be 32 bytes");
 
 void __fastcall HookOgreLogMessage(void* self, const void* msvc_str_msg, int lml, uint8_t mask_debug) {
+    const uint64_t t0 = ProfilerNowTicks();
+    bool suppress = false;
     if (msvc_str_msg) {
         const auto* raw = reinterpret_cast<const OgreLogStringRaw*>(msvc_str_msg);
         const std::string_view sv = raw->View();
@@ -927,16 +1061,23 @@ void __fastcall HookOgreLogMessage(void* self, const void* msvc_str_msg, int lml
             const ActiveLayoutKind kind = ClassifyOgreLayoutLogMessage(sv);
             if (kind != ActiveLayoutKind::Unknown) {
                 g_active_layout_kind.store(static_cast<int>(kind), std::memory_order_relaxed);
+            } else if (!IsFullOgreLogEnabled() && ShouldSuppressVerboseOgreLog(sv, lml)) {
+                suppress = true;
             }
         }
+    }
+    if (suppress) {
+        g_ogre_log_suppressed.fetch_add(1, std::memory_order_relaxed);
+        ProfilerAddOgreLogTicks(ProfilerNowTicks() - t0);
+        return;
     }
     if (g_orig_ogre_log) {
         g_orig_ogre_log(self, msvc_str_msg, lml, mask_debug);
     }
+    ProfilerAddOgreLogTicks(ProfilerNowTicks() - t0);
 }
 
-void RecordRainParticleObservation(std::string_view tex_name) {
-    const RainParticleType type = ClassifyRainParticleTexture(tex_name);
+void RecordRainParticleType(RainParticleType type) {
     if (type == RainParticleType::None) {
         return;
     }
@@ -964,6 +1105,10 @@ void RecordRainParticleObservation(std::string_view tex_name) {
             }
         }
     }
+}
+
+void RecordRainParticleObservation(std::string_view tex_name) {
+    RecordRainParticleType(ClassifyRainParticleTexture(tex_name));
 }
 
 bool IsDesertEnvironmentTexture(std::string_view tex_name) {
@@ -1102,6 +1247,20 @@ bool EnsureSlotReady(PassArchetype arch) {
         reinterpret_cast<CreateParamsFn>(prog_vtbl[kGpuProgVtblCreateParameters])(slot.resource_sp.rep, &slot.params_sp);
 
         slot.ready = (slot.delegate != 0 && slot.params_sp.rep != nullptr);
+        if (slot.ready) {
+            const uintptr_t p = reinterpret_cast<uintptr_t>(slot.params_sp.rep);
+            slot.offsets.p3_flags = ResolveFloatParamByteOffset(p, "p3Flags");
+            slot.offsets.p3_flags2 = ResolveFloatParamByteOffset(p, "p3Flags2");
+            slot.offsets.p3_enhance = ResolveFloatParamByteOffset(p, "p3EnhanceFlags");
+            slot.offsets.p3_ibl_sky = ResolveFloatParamByteOffset(p, "p3IblSky");
+            slot.offsets.p3_curvature = ResolveFloatParamByteOffset(p, "p3CurvatureParams");
+            slot.offsets.fog_color = ResolveFloatParamByteOffset(p, "FogColor");
+            slot.offsets.fog_start = ResolveFloatParamByteOffset(p, "FogStart");
+            slot.offsets.fog_end = ResolveFloatParamByteOffset(p, "FogEnd");
+            slot.offsets.fog_density = ResolveFloatParamByteOffset(p, "FogDensity");
+            slot.offsets.alpha_reject = ResolveFloatParamByteOffset(p, "AlphaRejectValue");
+            slot.offsets.resolved = true;
+        }
         if (g_log) {
             g_log("[RouteB][Phase3] Loaded explicit SM4.0 shader '%s' (ready=%d)", slot.program_name, slot.ready ? 1 : 0);
         }
@@ -1562,9 +1721,11 @@ void ApplyPassFogAndAlphaToExplicitPs(
     const void* pass,
     PassArchetype arch,
     bool is_ff_vs,
+    const ExplicitProgramSlot& slot,
     uintptr_t ps_params,
     float flags[4],
-    const float flags2[4]) {
+    const float flags2[4],
+    float cached_alpha_val) {
     int fog_mode = 0;
     OgreColourValue fog_color{};
     float fog_start = 0.0f;
@@ -1585,8 +1746,15 @@ void ApplyPassFogAndAlphaToExplicitPs(
         fog_density = g_api.sm_get_fog_density(scene_mgr);
     }
 
+    const Phase3FrameSnapshot& snap = g_frame_snap;
+    const ExplicitPsOffsets& off = slot.offsets;
     flags[2] = static_cast<float>(fog_mode);
-    WriteExplicitPsNamedFloat4(ps_params, "p3Flags", flags);
+    if (off.resolved) {
+        WriteFloatParamAtByteOffset(ps_params, off.p3_flags, flags, sizeof(float) * 4);
+    } else {
+        WriteExplicitPsNamedFloat4(ps_params, "p3Flags", flags);
+    }
+
     if (arch == PassArchetype::DiffPassOpaque ||
         arch == PassArchetype::DiffPassAlpha ||
         arch == PassArchetype::SkinnedDiffOpaque ||
@@ -1602,64 +1770,77 @@ void ApplyPassFogAndAlphaToExplicitPs(
             is_rim ? ((flags2[2] > 0.5f ? 1.0f : 0.0f) + (flags2[3] > 0.5f ? 2.0f : 0.0f)) : flags2[2],
             is_rim ? (is_ff_vs ? 0.0f : 1.0f) : flags2[3],
         };
-        WriteExplicitPsNamedFloat4(ps_params, "p3Flags2", synced_flags2);
-        const float af_scale =
-            g_f11_enhance_enabled.load(std::memory_order_relaxed)
+        float enhance_flags[4]{};
+        float ibl_sky_param[4]{};
+        float curv_params[4]{};
+        if (snap.valid) {
+            enhance_flags[0] = snap.af_scale;
+            enhance_flags[1] = snap.rim_scale;
+            enhance_flags[2] = snap.p3_scale;
+            enhance_flags[3] = snap.rain_wetness;
+            std::memcpy(ibl_sky_param, snap.ibl_sky, sizeof(ibl_sky_param));
+            std::memcpy(curv_params, snap.curv_params, sizeof(curv_params));
+        } else {
+            enhance_flags[0] = g_f11_enhance_enabled.load(std::memory_order_relaxed)
                 ? (static_cast<float>((std::clamp)(g_f11_point_light_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
                 : 0.0f;
-        const float rim_scale =
-            g_p0_rimlit_enhance_enabled.load(std::memory_order_relaxed)
+            enhance_flags[1] = g_p0_rimlit_enhance_enabled.load(std::memory_order_relaxed)
                 ? (static_cast<float>((std::clamp)(g_p0_rimlit_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
                 : 0.0f;
-        const float p3_scale =
-            static_cast<float>((std::clamp)(g_phase3_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f;
-        const float rain_wetness = GetEffectiveRainStrength();
-        const float enhance_flags[4] = {
-            af_scale,
-            rim_scale,
-            p3_scale,
-            rain_wetness,
-        };
-        WriteExplicitPsNamedFloat4(ps_params, "p3EnhanceFlags", enhance_flags);
-
-        // N5: Continuous ToD dual-hemisphere sky reflection tint + strength
-        const float ibl_scale =
-            (g_phase3_ibl_wrap_enabled.load(std::memory_order_relaxed) && !IsMainMenuActive())
+            enhance_flags[2] = static_cast<float>((std::clamp)(g_phase3_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f;
+            enhance_flags[3] = GetEffectiveRainStrength();
+            const bool is_menu = IsMainMenuActive();
+            const float ibl_scale = (g_phase3_ibl_wrap_enabled.load(std::memory_order_relaxed) && !is_menu)
                 ? (static_cast<float>((std::clamp)(g_phase3_ibl_wrap_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
                 : 0.0f;
-        float tod_sky[3]{};
-        ComputeContinuousTodSkyRgb(
-            GetEffectiveTimeOfDayFloat(),
-            IsDesertSceneActive(),
-            GetP2FilterPreset() == 2,
-            tod_sky);
-        const float ibl_sky_param[4] = {tod_sky[0], tod_sky[1], tod_sky[2], ibl_scale};
-        WriteExplicitPsNamedFloat4(ps_params, "p3IblSky", ibl_sky_param);
-
-        // Direction B: 3D Geometric Derivative Curvature & Specular AA (isolated from Main Menu & level warmup)
-        const bool curv_active = g_phase3_curvature_enabled.load(std::memory_order_relaxed) &&
-                                 IsCurrentLevelWarmedUp() && !IsMainMenuActive();
-        const float curv_params[4] = {
-            curv_active
+            float tod_sky[3]{};
+            ComputeContinuousTodSkyRgb(GetEffectiveTimeOfDayFloat(), IsDesertSceneActive(), GetP2FilterPreset() == 2, tod_sky);
+            ibl_sky_param[0] = tod_sky[0];
+            ibl_sky_param[1] = tod_sky[1];
+            ibl_sky_param[2] = tod_sky[2];
+            ibl_sky_param[3] = ibl_scale;
+            const bool curv_active = g_phase3_curvature_enabled.load(std::memory_order_relaxed) &&
+                                     IsCurrentLevelWarmedUp() && !is_menu;
+            curv_params[0] = curv_active
                 ? (static_cast<float>((std::clamp)(g_phase3_curv_highlight_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
-                : 0.0f,
-            curv_active
+                : 0.0f;
+            curv_params[1] = curv_active
                 ? (static_cast<float>((std::clamp)(g_phase3_curv_crevice_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
-                : 0.0f,
-            curv_active ? 1.0f : 0.0f,
-            0.0f,
-        };
-        WriteExplicitPsNamedFloat4(ps_params, "p3CurvatureParams", curv_params);
+                : 0.0f;
+            curv_params[2] = curv_active ? 1.0f : 0.0f;
+            curv_params[3] = 0.0f;
+        }
+
+        if (off.resolved) {
+            WriteFloatParamAtByteOffset(ps_params, off.p3_flags2, synced_flags2, sizeof(synced_flags2));
+            WriteFloatParamAtByteOffset(ps_params, off.p3_enhance, enhance_flags, sizeof(enhance_flags));
+            WriteFloatParamAtByteOffset(ps_params, off.p3_ibl_sky, ibl_sky_param, sizeof(ibl_sky_param));
+            WriteFloatParamAtByteOffset(ps_params, off.p3_curvature, curv_params, sizeof(curv_params));
+        } else {
+            WriteExplicitPsNamedFloat4(ps_params, "p3Flags2", synced_flags2);
+            WriteExplicitPsNamedFloat4(ps_params, "p3EnhanceFlags", enhance_flags);
+            WriteExplicitPsNamedFloat4(ps_params, "p3IblSky", ibl_sky_param);
+            WriteExplicitPsNamedFloat4(ps_params, "p3CurvatureParams", curv_params);
+        }
     }
 
     const float fc[4] = {fog_color.r, fog_color.g, fog_color.b, fog_color.a};
-    WriteExplicitPsNamedFloat4(ps_params, "FogColor", fc);
-    WriteExplicitPsNamedFloat(ps_params, "FogStart", fog_start);
-    WriteExplicitPsNamedFloat(ps_params, "FogEnd", fog_end);
-    WriteExplicitPsNamedFloat(ps_params, "FogDensity", fog_density);
-
-    const float alpha_val = static_cast<float>(g_api.pass_get_alpha_reject_val(pass)) / 255.0f;
-    WriteExplicitPsNamedFloat(ps_params, "AlphaRejectValue", alpha_val);
+    const float alpha_val = (cached_alpha_val >= 0.0f)
+        ? cached_alpha_val
+        : (static_cast<float>(g_api.pass_get_alpha_reject_val(pass)) / 255.0f);
+    if (off.resolved) {
+        WriteFloatParamAtByteOffset(ps_params, off.fog_color, fc, sizeof(fc));
+        WriteFloatParamAtByteOffset(ps_params, off.fog_start, &fog_start, sizeof(fog_start));
+        WriteFloatParamAtByteOffset(ps_params, off.fog_end, &fog_end, sizeof(fog_end));
+        WriteFloatParamAtByteOffset(ps_params, off.fog_density, &fog_density, sizeof(fog_density));
+        WriteFloatParamAtByteOffset(ps_params, off.alpha_reject, &alpha_val, sizeof(alpha_val));
+    } else {
+        WriteExplicitPsNamedFloat4(ps_params, "FogColor", fc);
+        WriteExplicitPsNamedFloat(ps_params, "FogStart", fog_start);
+        WriteExplicitPsNamedFloat(ps_params, "FogEnd", fog_end);
+        WriteExplicitPsNamedFloat(ps_params, "FogDensity", fog_density);
+        WriteExplicitPsNamedFloat(ps_params, "AlphaRejectValue", alpha_val);
+    }
 }
 
 void BindExplicitPsParametersByValue(uintptr_t rs, const OgreSharedPtr& params_sp) {
@@ -1813,6 +1994,13 @@ void ResolveCompanionMapsForPass(
     flags2[3] = 0.0f;
     *out_comp = {};
 
+    // Why NOT: do not re-enable unconditional rgm_exists_any per texture —
+    // Ogre scans 200+ ResourceGroups/PAKs on every cache miss, causing 22..217ms main-thread
+    // spikes whenever new meshes/drops appear; opt-in only via TL2_COMPANION_MAPS=1.
+    if (!IsCompanionLookupEnabled()) {
+        return;
+    }
+
     const bool supports_companion =
         (arch == PassArchetype::DiffPassOpaque || arch == PassArchetype::DiffPassAlpha ||
          arch == PassArchetype::SkinnedDiffOpaque || arch == PassArchetype::SkinnedDiffAlpha ||
@@ -1914,14 +2102,43 @@ void __fastcall BindActiveCompanionSrvs(uintptr_t rs) {
                         ? g_active_soft_particle.soft_mode
                         : 0;
     if (want_mode > 0 && ctx) {
+        // Same-frame pointer cache avoids calling D3D11 GetDesc() dozens of times per frame on repeated particle states.
+        struct CachedDssEntry {
+            uint64_t seq = 0;
+            const ID3D11DepthStencilState* ptr = nullptr;
+            bool ok = false;
+        };
+        struct CachedBsEntry {
+            uint64_t seq = 0;
+            const ID3D11BlendState* ptr = nullptr;
+            int mode = 0;
+        };
+        thread_local CachedDssEntry tls_dss[4]{};
+        thread_local CachedBsEntry tls_bs[4]{};
+        const uint64_t frame_seq = g_main_present_seq.load(std::memory_order_relaxed);
+
         ID3D11DepthStencilState* dss = nullptr;
         UINT sref = 0;
         ctx->OMGetDepthStencilState(&dss, &sref);
         if (dss) {
-            D3D11_DEPTH_STENCIL_DESC ds_desc{};
-            dss->GetDesc(&ds_desc);
+            bool depth_ok = false;
+            bool hit = false;
+            for (const auto& e : tls_dss) {
+                if (e.seq == frame_seq && e.ptr == dss) {
+                    depth_ok = e.ok;
+                    hit = true;
+                    break;
+                }
+            }
+            if (!hit) {
+                D3D11_DEPTH_STENCIL_DESC ds_desc{};
+                dss->GetDesc(&ds_desc);
+                depth_ok = (ds_desc.DepthEnable != FALSE && ds_desc.DepthFunc != D3D11_COMPARISON_ALWAYS);
+                const size_t slot = (reinterpret_cast<uintptr_t>(dss) >> 4) & 3U;
+                tls_dss[slot] = {frame_seq, dss, depth_ok};
+            }
             dss->Release();
-            if (!ds_desc.DepthEnable || ds_desc.DepthFunc == D3D11_COMPARISON_ALWAYS) {
+            if (!depth_ok) {
                 want_mode = 0;
             }
         }
@@ -1931,21 +2148,39 @@ void __fastcall BindActiveCompanionSrvs(uintptr_t rs) {
             UINT smask = 0;
             ctx->OMGetBlendState(&bs, bfactor, &smask);
             if (bs) {
-                D3D11_BLEND_DESC bdesc{};
-                bs->GetDesc(&bdesc);
-                bs->Release();
-                const auto& rt0 = bdesc.RenderTarget[0];
-                if (!rt0.BlendEnable) {
-                    want_mode = 0;
-                } else if (rt0.BlendOp == D3D11_BLEND_OP_ADD) {
-                    if (rt0.DestBlend == D3D11_BLEND_ONE || rt0.DestBlend == D3D11_BLEND_INV_SRC_COLOR) {
-                        want_mode = (rt0.SrcBlend == D3D11_BLEND_SRC_ALPHA) ? 3 : 2;
-                    } else if (rt0.SrcBlend == D3D11_BLEND_SRC_ALPHA &&
-                               rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA) {
-                        want_mode = 1;
-                    } else {
-                        want_mode = 0;
+                int resolved_mode = want_mode;
+                bool hit = false;
+                for (const auto& e : tls_bs) {
+                    if (e.seq == frame_seq && e.ptr == bs) {
+                        resolved_mode = e.mode;
+                        hit = true;
+                        break;
                     }
+                }
+                if (!hit) {
+                    D3D11_BLEND_DESC bdesc{};
+                    bs->GetDesc(&bdesc);
+                    const auto& rt0 = bdesc.RenderTarget[0];
+                    if (!rt0.BlendEnable) {
+                        resolved_mode = 0;
+                    } else if (rt0.BlendOp == D3D11_BLEND_OP_ADD) {
+                        if (rt0.DestBlend == D3D11_BLEND_ONE || rt0.DestBlend == D3D11_BLEND_INV_SRC_COLOR) {
+                            resolved_mode = (rt0.SrcBlend == D3D11_BLEND_SRC_ALPHA) ? 3 : 2;
+                        } else if (rt0.SrcBlend == D3D11_BLEND_SRC_ALPHA &&
+                                   rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA) {
+                            resolved_mode = 1;
+                        } else {
+                            resolved_mode = 0;
+                        }
+                    } else {
+                        resolved_mode = -1;  // keep existing want_mode
+                    }
+                    const size_t slot = (reinterpret_cast<uintptr_t>(bs) >> 4) & 3U;
+                    tls_bs[slot] = {frame_seq, bs, resolved_mode};
+                }
+                bs->Release();
+                if (resolved_mode >= 0) {
+                    want_mode = resolved_mode;
                 }
             }
         }
@@ -2137,6 +2372,7 @@ bool InstallRenderDrawStubs(void* d3d11_base) {
 
 void ClearCompanionCache() {
     g_active_companion = {};
+    g_companion_cache_gen.fetch_add(1ULL, std::memory_order_release);
     ::AcquireSRWLockExclusive(&g_companion_lock);
     for (auto& kv : g_companion_cache) {
         ReleaseOgreSharedPtr(kv.second.norm_sp);
@@ -2146,11 +2382,67 @@ void ClearCompanionCache() {
     ::ReleaseSRWLockExclusive(&g_companion_lock);
 }
 
+struct CachedPassInfo {
+    const void* pass = nullptr;
+    uint64_t dtor_epoch = 0;
+    uint64_t comp_gen = 0;
+    uint32_t pass_hash = 0;
+    uint16_t num_tus = 0;
+    const char* tus0_ptr = nullptr;
+    size_t tus0_size = 0;
+
+    PassArchetype arch = PassArchetype::None;
+    SkipReason skip_reason = SkipReason::Matched;
+    float flags[4]{};
+    float flags2[4]{};
+    bool is_ff_vs = false;
+    bool is_water = false;
+    int soft_particle_mode = 0;
+    RainParticleType rain_type = RainParticleType::None;
+    bool is_desert = false;
+    bool is_main_menu = false;
+    bool lit = false;
+    bool dw = false;
+    bool trans = false;
+    bool ar = false;
+    bool has_vp = false;
+    bool has_fp = false;
+    float alpha_reject_val = 0.0f;
+    ID3D11ShaderResourceView* comp_norm_srv = nullptr;
+    ID3D11ShaderResourceView* comp_spec_srv = nullptr;
+};
+
+constexpr size_t kPassCacheSlots = 2048;
+
+size_t PassCacheSlotIndex(const void* pass) noexcept {
+    const auto p = reinterpret_cast<uintptr_t>(pass);
+    return (static_cast<size_t>(p >> 5) ^ static_cast<size_t>(p >> 16)) & (kPassCacheSlots - 1);
+}
+
+bool HasWaterSurfaceKeywordOnPass(const void* pass, uint16_t num_tus) {
+    if (!pass || !g_api.pass_get_tus || !g_api.tus_get_texture_name) {
+        return false;
+    }
+    const uint16_t max_check = (num_tus < 4) ? num_tus : 4;
+    for (uint16_t i = 0; i < max_check; ++i) {
+        const void* tus = g_api.pass_get_tus(pass, i);
+        if (!tus) {
+            continue;
+        }
+        const std::string& tex_name = g_api.tus_get_texture_name(tus);
+        if (HasWaterSurfaceKeyword(tex_name)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 const void* __fastcall HookSceneManagerSetPass(
     uintptr_t scene_mgr,
     const void* pass,
     bool even_if_suppressed,
     bool shadow_derivation) {
+    const uint64_t t_start = ProfilerNowTicks();
     g_setpass_calls.fetch_add(1, std::memory_order_relaxed);
     SetWaterPassActive(false);
     SetActiveExplicitPsForwardTarget(0);
@@ -2165,97 +2457,229 @@ const void* __fastcall HookSceneManagerSetPass(
         }
     }
 
+    const uint64_t t_orig0 = ProfilerNowTicks();
     const void* used_pass = g_orig_set_pass(scene_mgr, pass, even_if_suppressed, shadow_derivation);
+    const uint64_t orig_ticks = ProfilerNowTicks() - t_orig0;
+
     if (!scene_mgr || !used_pass) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
+        return used_pass;
+    }
+
+    // Auxiliary RTT passes (ProjectorRTT shadow/light maps, compositor blur scratch RTs) never need
+    // Phase 3 explicit world shaders, water SSR replay, or rain/desert scans.
+    if (t_in_aux_rtt) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
 
     const bool suppressed = (*reinterpret_cast<const uint8_t*>(scene_mgr + kSmOffSuppressRenderState) != 0);
     if (suppressed && !even_if_suppressed) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
 
     const uintptr_t rs = *reinterpret_cast<const uintptr_t*>(scene_mgr + kSmOffDestRenderSystem);
     if (!rs) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
 
     EnsureSharedPerFrameLighting();
 
-    float flags[4] = {};
-    float flags2[4] = {};
-    bool is_ff_vs = false;
-    SkipReason skip_reason = SkipReason::Matched;
-    const PassArchetype arch = ClassifyPass(used_pass, flags, flags2, &is_ff_vs, &skip_reason);
-    const bool is_water = IsWaterSurfacePass(used_pass);
-    const bool allow_water = is_water && IsP2SsrEnabled() && !IsMainMenuActive();
+    const Phase3FrameSnapshot& snap = g_frame_snap;
+    const bool ssr_on = snap.valid ? snap.ssr_enabled : IsP2SsrEnabled();
+    const bool is_menu = snap.valid ? snap.is_main_menu : IsMainMenuActive();
+    const uint64_t cur_pres_seq = snap.valid ? snap.present_seq : g_main_present_seq.load(std::memory_order_relaxed);
+
+    CachedPassInfo local_info{};
+    const CachedPassInfo* info_ptr = nullptr;
+
+    const bool can_cache = g_pass_dtor_hooked.load(std::memory_order_acquire) && g_api.pass_get_num_tus != nullptr;
+    if (can_cache) {
+        thread_local CachedPassInfo tls_pass_cache[kPassCacheSlots]{};
+        CachedPassInfo& slot = tls_pass_cache[PassCacheSlotIndex(used_pass)];
+        const uint64_t cur_epoch = LoadPassBucketEpoch(used_pass);
+        const uint64_t cur_comp_gen = g_companion_cache_gen.load(std::memory_order_acquire);
+        const uint16_t cur_num_tus = g_api.pass_get_num_tus(used_pass);
+        const uint32_t cur_hash = g_api.pass_get_hash ? g_api.pass_get_hash(used_pass) : 0U;
+        const char* cur_tus0_ptr = nullptr;
+        size_t cur_tus0_size = 0;
+        if (cur_num_tus > 0 && g_api.pass_get_tus && g_api.tus_get_texture_name) {
+            if (const void* t0 = g_api.pass_get_tus(used_pass, 0)) {
+                const std::string& tn = g_api.tus_get_texture_name(t0);
+                cur_tus0_ptr = tn.data();
+                cur_tus0_size = tn.size();
+            }
+        }
+
+        if (slot.pass == used_pass &&
+            slot.dtor_epoch == cur_epoch &&
+            slot.comp_gen == cur_comp_gen &&
+            slot.pass_hash == cur_hash &&
+            slot.num_tus == cur_num_tus &&
+            slot.tus0_ptr == cur_tus0_ptr &&
+            slot.tus0_size == cur_tus0_size) {
+            g_pass_cache_hits.fetch_add(1, std::memory_order_relaxed);
+            info_ptr = &slot;
+        } else {
+            g_pass_cache_misses.fetch_add(1, std::memory_order_relaxed);
+            CachedPassInfo built{};
+            built.pass = used_pass;
+            built.dtor_epoch = cur_epoch;
+            built.comp_gen = cur_comp_gen;
+            built.pass_hash = cur_hash;
+            built.num_tus = cur_num_tus;
+            built.tus0_ptr = cur_tus0_ptr;
+            built.tus0_size = cur_tus0_size;
+
+            built.arch = ClassifyPass(used_pass, built.flags, built.flags2, &built.is_ff_vs, &built.skip_reason);
+            built.is_water = HasWaterSurfaceKeywordOnPass(used_pass, cur_num_tus);
+            built.soft_particle_mode = (built.arch == PassArchetype::None) ? ClassifySoftParticleMode(used_pass) : 0;
+
+            if (g_api.pass_get_tus && g_api.tus_get_texture_name) {
+                const uint16_t max_check = (cur_num_tus < 4) ? cur_num_tus : 4;
+                for (uint16_t i = 0; i < max_check; ++i) {
+                    const void* tus = g_api.pass_get_tus(used_pass, i);
+                    if (!tus) continue;
+                    const std::string& tex_name = g_api.tus_get_texture_name(tus);
+                    if (tex_name.empty()) continue;
+
+                    const RainParticleType rt = ClassifyRainParticleTexture(tex_name);
+                    if (rt == RainParticleType::Ripple ||
+                        (rt == RainParticleType::Drop && built.rain_type == RainParticleType::None)) {
+                        built.rain_type = rt;
+                    }
+                    if (!built.is_desert && IsDesertEnvironmentTexture(tex_name)) {
+                        built.is_desert = true;
+                    }
+                    if (!built.is_main_menu && IsMainMenuEnvironmentTexture(tex_name)) {
+                        built.is_main_menu = true;
+                    }
+                }
+            }
+
+            built.lit = g_api.pass_get_lighting_enabled ? g_api.pass_get_lighting_enabled(used_pass) : false;
+            built.dw = g_api.pass_get_depth_write_enabled ? g_api.pass_get_depth_write_enabled(used_pass) : false;
+            built.trans = g_api.pass_is_transparent ? g_api.pass_is_transparent(used_pass) : false;
+            built.ar = g_api.pass_get_alpha_reject_func ? (g_api.pass_get_alpha_reject_func(used_pass) != kCmpAlwaysPass) : false;
+            built.has_vp = g_api.pass_has_vp ? g_api.pass_has_vp(used_pass) : false;
+            built.has_fp = g_api.pass_has_fp ? g_api.pass_has_fp(used_pass) : false;
+            built.alpha_reject_val = g_api.pass_get_alpha_reject_val
+                ? (static_cast<float>(g_api.pass_get_alpha_reject_val(used_pass)) / 255.0f)
+                : 0.0f;
+
+            if (built.arch != PassArchetype::None) {
+                ActiveCompanionBinding comp{};
+                ResolveCompanionMapsForPass(rs, used_pass, built.arch, built.flags2, &comp);
+                built.comp_norm_srv = comp.srvs[0];
+                built.comp_spec_srv = comp.srvs[1];
+            }
+
+            slot = built;
+            info_ptr = &slot;
+        }
+    } else {
+        local_info.arch = ClassifyPass(used_pass, local_info.flags, local_info.flags2, &local_info.is_ff_vs, &local_info.skip_reason);
+        local_info.is_water = IsWaterSurfacePass(used_pass);
+        if (g_api.pass_get_num_tus && g_api.pass_get_tus && g_api.tus_get_texture_name) {
+            const uint16_t num_tus = g_api.pass_get_num_tus(used_pass);
+            const uint16_t max_check = (num_tus < 4) ? num_tus : 4;
+            for (uint16_t i = 0; i < max_check; ++i) {
+                const void* tus = g_api.pass_get_tus(used_pass, i);
+                if (!tus) continue;
+                const std::string& tex_name = g_api.tus_get_texture_name(tus);
+                if (tex_name.empty()) continue;
+                const RainParticleType rt = ClassifyRainParticleTexture(tex_name);
+                if (rt == RainParticleType::Ripple ||
+                    (rt == RainParticleType::Drop && local_info.rain_type == RainParticleType::None)) {
+                    local_info.rain_type = rt;
+                }
+                if (!local_info.is_desert && IsDesertEnvironmentTexture(tex_name)) local_info.is_desert = true;
+                if (!local_info.is_main_menu && IsMainMenuEnvironmentTexture(tex_name)) local_info.is_main_menu = true;
+            }
+        }
+        local_info.lit = g_api.pass_get_lighting_enabled ? g_api.pass_get_lighting_enabled(used_pass) : false;
+        local_info.dw = g_api.pass_get_depth_write_enabled ? g_api.pass_get_depth_write_enabled(used_pass) : false;
+        local_info.trans = g_api.pass_is_transparent ? g_api.pass_is_transparent(used_pass) : false;
+        local_info.ar = g_api.pass_get_alpha_reject_func ? (g_api.pass_get_alpha_reject_func(used_pass) != kCmpAlwaysPass) : false;
+        local_info.has_vp = g_api.pass_has_vp ? g_api.pass_has_vp(used_pass) : false;
+        local_info.has_fp = g_api.pass_has_fp ? g_api.pass_has_fp(used_pass) : false;
+        local_info.alpha_reject_val = -1.0f;
+        local_info.soft_particle_mode = (local_info.arch == PassArchetype::None) ? ClassifySoftParticleMode(used_pass) : 0;
+        if (local_info.arch != PassArchetype::None) {
+            ActiveCompanionBinding comp{};
+            ResolveCompanionMapsForPass(rs, used_pass, local_info.arch, local_info.flags2, &comp);
+            local_info.comp_norm_srv = comp.srvs[0];
+            local_info.comp_spec_srv = comp.srvs[1];
+        }
+        info_ptr = &local_info;
+    }
+
+    const CachedPassInfo& ci = *info_ptr;
+    const bool allow_water = ci.is_water && ssr_on && !is_menu;
     SetWaterPassActive(allow_water);
     if (allow_water) {
         g_water_funnel_set_pass.fetch_add(1, std::memory_order_relaxed);
         g_frame_water_pass_hint.store(true, std::memory_order_relaxed);
     }
-    if (g_api.pass_get_num_tus && g_api.pass_get_tus && g_api.tus_get_texture_name) {
-        const uint16_t num_tus = g_api.pass_get_num_tus(used_pass);
-        const uint16_t max_check = (num_tus < 4) ? num_tus : 4;
-        for (uint16_t i = 0; i < max_check; ++i) {
-            const void* tus = g_api.pass_get_tus(used_pass, i);
-            if (!tus) continue;
-            const std::string& tex_name = g_api.tus_get_texture_name(tus);
-            if (tex_name.empty()) continue;
-
-            RecordRainParticleObservation(tex_name);
-            if (IsDesertEnvironmentTexture(tex_name)) {
-                g_last_desert_tex_tick_ms.store(::GetTickCount64(), std::memory_order_relaxed);
-            }
-            if (IsMainMenuEnvironmentTexture(tex_name)) {
-                g_last_main_menu_present_seq.store(
-                    g_main_present_seq.load(std::memory_order_relaxed),
-                    std::memory_order_relaxed);
-            }
-        }
+    if (ci.rain_type != RainParticleType::None) {
+        RecordRainParticleType(ci.rain_type);
     }
-    RecordPassDiag(used_pass, arch, skip_reason);
+    if (ci.is_desert) {
+        g_last_desert_tex_tick_ms.store(::GetTickCount64(), std::memory_order_relaxed);
+    }
+    if (ci.is_main_menu) {
+        g_last_main_menu_present_seq.store(cur_pres_seq, std::memory_order_relaxed);
+    }
+
+    RecordPassDiag(used_pass, ci.arch, ci.skip_reason);
     if (Phase3PassObserverFn observer = g_pass_observer.load(std::memory_order_acquire)) {
         const char* pass_name = g_api.pass_get_name ? g_api.pass_get_name(used_pass).c_str() : "";
-        const bool lit = g_api.pass_get_lighting_enabled ? g_api.pass_get_lighting_enabled(used_pass) : false;
-        const bool dw = g_api.pass_get_depth_write_enabled ? g_api.pass_get_depth_write_enabled(used_pass) : false;
-        const bool trans = g_api.pass_is_transparent ? g_api.pass_is_transparent(used_pass) : false;
-        const bool ar = g_api.pass_get_alpha_reject_func ? (g_api.pass_get_alpha_reject_func(used_pass) != kCmpAlwaysPass) : false;
-        const bool has_vp = g_api.pass_has_vp ? g_api.pass_has_vp(used_pass) : false;
-        const bool has_fp = g_api.pass_has_fp ? g_api.pass_has_fp(used_pass) : false;
-        observer(pass_name, lit, dw, trans, ar, has_vp, has_fp);
+        observer(pass_name, ci.lit, ci.dw, ci.trans, ci.ar, ci.has_vp, ci.has_fp);
     }
     if (!g_runtime_enhance_enabled.load(std::memory_order_relaxed)) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
-    if (arch == PassArchetype::None) {
-        if (IsRouteCWorldDepthReadyForParticles()) {
-            const int soft_mode = ClassifySoftParticleMode(used_pass);
-            const int sp_pct = GetP1SoftParticlesStrengthPct();
-            if (soft_mode > 0 && sp_pct > 0) {
+    if (ci.arch == PassArchetype::None) {
+        if (ci.soft_particle_mode > 0 && IsRouteCWorldDepthReadyForParticles()) {
+            const int sp_pct = snap.valid ? snap.sp_pct : GetP1SoftParticlesStrengthPct();
+            if (sp_pct > 0) {
                 const float sp_scale = (std::max)(0.05f, static_cast<float>(sp_pct) * 0.01f);
                 const float base_inv = 1.0f / 0.65f;
                 g_active_soft_particle.rs = rs;
-                g_active_soft_particle.soft_mode = soft_mode;
+                g_active_soft_particle.soft_mode = ci.soft_particle_mode;
                 g_active_soft_particle.inv_soft_range = base_inv / sp_scale;
                 g_active_soft_particle.valid = true;
             }
         }
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
 
-    if (!EnsureSlotReady(arch)) {
+    if (!EnsureSlotReady(ci.arch)) {
+        ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
         return used_pass;
     }
 
-    const ExplicitProgramSlot& slot = g_slots[static_cast<size_t>(arch)];
+    const ExplicitProgramSlot& slot = g_slots[static_cast<size_t>(ci.arch)];
     const uintptr_t ps_params_raw = reinterpret_cast<uintptr_t>(slot.params_sp.rep);
-    ResolveCompanionMapsForPass(rs, used_pass, arch, flags2, &g_active_companion);
-    ApplyPassFogAndAlphaToExplicitPs(scene_mgr, used_pass, arch, is_ff_vs, ps_params_raw, flags, flags2);
+    if (ci.comp_norm_srv || ci.comp_spec_srv) {
+        g_active_companion.rs = rs;
+        g_active_companion.srvs[0] = ci.comp_norm_srv;
+        g_active_companion.srvs[1] = ci.comp_spec_srv;
+        g_active_companion.valid = true;
+        if (ci.comp_norm_srv) g_companion_norm_hits.fetch_add(1, std::memory_order_relaxed);
+        if (ci.comp_spec_srv) g_companion_spec_hits.fetch_add(1, std::memory_order_relaxed);
+    }
+    float flags[4] = {ci.flags[0], ci.flags[1], ci.flags[2], ci.flags[3]};
+    ApplyPassFogAndAlphaToExplicitPs(
+        scene_mgr, used_pass, ci.arch, ci.is_ff_vs, slot, ps_params_raw, flags, ci.flags2, ci.alpha_reject_val);
     BindExplicitPsToRenderSystem(rs, slot.delegate, &slot.params_sp);
-    RecordBindStat(arch);
+    RecordBindStat(ci.arch);
 
-    if (is_ff_vs) {
+    if (ci.is_ff_vs) {
         SetActiveExplicitPsForwardTarget(ps_params_raw);
         g_active_binding.rs = rs;
         g_active_binding.ps_delegate = slot.delegate;
@@ -2264,6 +2688,7 @@ const void* __fastcall HookSceneManagerSetPass(
         g_active_binding.is_fixed_func_vs = true;
     }
 
+    ProfilerAddSetPassTicks(ProfilerNowTicks() - t_start, orig_ticks);
     return used_pass;
 }
 
@@ -2430,6 +2855,7 @@ bool ResolveAllOgreExports(HMODULE ogre_mod) {
     ok &= ResolveExport(ogre_mod, "?getAlphaBlendMode@TextureUnitState@Ogre@@QEBAAEBVLayerBlendModeEx@2@XZ", g_api.tus_get_alpha_blend);
 
     // Optional pass FP parameter + soft-particle blend/depth + companion texture resolution exports (don't fail Phase 3 if absent).
+    ResolveExport(ogre_mod, kSymPassGetHash, g_api.pass_get_hash);
     ResolveExport(ogre_mod, "?getDepthCheckEnabled@Pass@Ogre@@QEBA_NXZ", g_api.pass_get_depth_check_enabled);
     ResolveExport(ogre_mod, "?getDepthFunction@Pass@Ogre@@QEBA?AW4CompareFunction@2@XZ", g_api.pass_get_depth_func);
     ResolveExport(ogre_mod, "?getSourceBlendFactor@Pass@Ogre@@QEBA?AW4SceneBlendFactor@2@XZ", g_api.pass_get_src_blend);
@@ -2464,6 +2890,55 @@ void NotifyMainSwapBuffersPresented() {
     UpdateLevelPresentWarmup(cur_level, tracked, presents);
     g_warmup_level_ptr.store(tracked, std::memory_order_relaxed);
     g_warmup_presents.store(presents, std::memory_order_relaxed);
+    RefreshPhase3FrameSnapshot();
+}
+
+void RefreshPhase3FrameSnapshot() {
+    Phase3FrameSnapshot s{};
+    s.valid = true;
+    s.is_main_menu = IsMainMenuActive();
+    s.is_warmed_up = IsCurrentLevelWarmedUp();
+    s.is_desert = IsDesertSceneActive();
+    s.ssr_enabled = IsP2SsrEnabled();
+    s.enhance_enabled = g_runtime_enhance_enabled.load(std::memory_order_relaxed);
+    s.af_scale = g_f11_enhance_enabled.load(std::memory_order_relaxed)
+        ? (static_cast<float>((std::clamp)(g_f11_point_light_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+        : 0.0f;
+    s.rim_scale = g_p0_rimlit_enhance_enabled.load(std::memory_order_relaxed)
+        ? (static_cast<float>((std::clamp)(g_p0_rimlit_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+        : 0.0f;
+    s.p3_scale = static_cast<float>((std::clamp)(g_phase3_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f;
+    s.rain_wetness = GetEffectiveRainStrength();
+
+    const float ibl_scale = (g_phase3_ibl_wrap_enabled.load(std::memory_order_relaxed) && !s.is_main_menu)
+        ? (static_cast<float>((std::clamp)(g_phase3_ibl_wrap_strength_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+        : 0.0f;
+    float tod_sky[3]{};
+    ComputeContinuousTodSkyRgb(GetEffectiveTimeOfDayFloat(), s.is_desert, GetP2FilterPreset() == 2, tod_sky);
+    s.ibl_sky[0] = tod_sky[0];
+    s.ibl_sky[1] = tod_sky[1];
+    s.ibl_sky[2] = tod_sky[2];
+    s.ibl_sky[3] = ibl_scale;
+
+    const bool curv_active = g_phase3_curvature_enabled.load(std::memory_order_relaxed) &&
+                             s.is_warmed_up && !s.is_main_menu;
+    s.curv_params[0] = curv_active
+        ? (static_cast<float>((std::clamp)(g_phase3_curv_highlight_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+        : 0.0f;
+    s.curv_params[1] = curv_active
+        ? (static_cast<float>((std::clamp)(g_phase3_curv_crevice_pct.load(std::memory_order_relaxed), 0, 200)) * 0.01f)
+        : 0.0f;
+    s.curv_params[2] = curv_active ? 1.0f : 0.0f;
+    s.curv_params[3] = 0.0f;
+    s.sp_pct = GetP1SoftParticlesStrengthPct();
+    s.present_seq = g_main_present_seq.load(std::memory_order_relaxed);
+
+    g_frame_snap = s;
+    g_frame_snap_seq.fetch_add(1ULL, std::memory_order_release);
+}
+
+void SetPhase3AuxRttScope(bool active) {
+    t_in_aux_rtt = active;
 }
 
 bool IsCurrentLevelWarmedUp() {
@@ -2665,11 +3140,27 @@ bool InstallPhase3ScenePipeline(void* d3d11_base, void* ogre_main_base, Phase3Lo
     }
     g_ogre_log_hooked.store(ogre_log_ok, std::memory_order_relaxed);
 
+    void* pass_dtor_target = reinterpret_cast<void*>(::GetProcAddress(ogre_mod, kSymPassDtor));
+    void* orig_pass_dtor = nullptr;
+    const bool pass_dtor_ok = pass_dtor_target && g_detour_pass_dtor.Install(
+        pass_dtor_target,
+        kExpectedPassDtor,
+        sizeof(kExpectedPassDtor),
+        reinterpret_cast<void*>(&HookPassDtor),
+        &orig_pass_dtor);
+    if (pass_dtor_ok) {
+        g_orig_pass_dtor = reinterpret_cast<PassDtorFn>(orig_pass_dtor);
+    } else if (g_log) {
+        g_log("[RouteB][Phase3] WARNING: Failed detour on Ogre::Pass::~Pass (addr=%p); PassFastCache disabled.", pass_dtor_target);
+    }
+    g_pass_dtor_hooked.store(pass_dtor_ok, std::memory_order_release);
+
     g_hooked.store(set_pass_ok, std::memory_order_relaxed);
     if (g_log) {
         g_log(
-            "[RouteB][Phase3] Scene pipeline status (setPass=%d ogreLog=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d waterDraw=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
+            "[RouteB][Phase3] Scene pipeline status (setPass=%d passCache=%d ogreLog=%d getSrc=%d setFF=%d ffManual=%d normSpecSrv=%d waterDraw=%d samplerAF=%d diff=%d skin=%d light=%d rim=%d f11=%s)",
             set_pass_ok ? 1 : 0,
+            pass_dtor_ok ? 1 : 0,
             ogre_log_ok ? 1 : 0,
             shader_src_ok ? 1 : 0,
             set_ff_ok ? 1 : 0,
@@ -2691,6 +3182,10 @@ void RemovePhase3ScenePipeline() {
     g_hooked.store(false, std::memory_order_relaxed);
     g_sampler_hooked.store(false, std::memory_order_relaxed);
     g_ogre_log_hooked.store(false, std::memory_order_relaxed);
+    g_pass_dtor_hooked.store(false, std::memory_order_release);
+    BumpAllPassBucketEpochs();
+    g_frame_snap = {};
+    t_in_aux_rtt = false;
     g_active_layout_kind.store(static_cast<int>(ActiveLayoutKind::Unknown), std::memory_order_relaxed);
     g_main_present_seq.store(1ULL, std::memory_order_relaxed);
     g_last_main_menu_present_seq.store(0ULL, std::memory_order_relaxed);
@@ -2712,12 +3207,15 @@ void RemovePhase3ScenePipeline() {
     g_detour_get_shader_src.Remove();
     g_detour_ogre_log.Remove();
     g_orig_ogre_log = nullptr;
+    g_detour_pass_dtor.Remove();
+    g_orig_pass_dtor = nullptr;
     g_detour_set_pass.Remove();
 
     for (auto& slot : g_slots) {
         ReleaseOgreSharedPtr(slot.params_sp);
         ReleaseOgreSharedPtr(slot.resource_sp);
         slot.delegate = 0;
+        slot.offsets = {};
         slot.ready = false;
         slot.attempted = false;
     }
@@ -2743,6 +3241,8 @@ Phase3Stats GetPhase3Stats() {
     s.sampler_af_upgrades = g_sampler_af_upgrades.load(std::memory_order_relaxed);
     s.p1_soft_shader_patches = g_p1_soft_shader_patches.load(std::memory_order_relaxed);
     s.p1_soft_particle_binds = g_p1_soft_particle_binds.load(std::memory_order_relaxed);
+    s.pass_cache_hits = g_pass_cache_hits.load(std::memory_order_relaxed);
+    s.pass_cache_misses = g_pass_cache_misses.load(std::memory_order_relaxed);
     s.hooked = g_hooked.load(std::memory_order_relaxed);
     s.sampler_hooked = g_sampler_hooked.load(std::memory_order_relaxed);
     s.shared_params_ready = g_shared_params_ready;
@@ -2786,11 +3286,13 @@ void LogPhase3PassDiagnostics(Phase3LogFn logger) {
             static_cast<unsigned long long>(skip_entries[i].hits));
     }
     logger("[RouteB][Phase3][SkipSummary] %s", summary_buf);
-    logger("[RouteB][Phase3][Companion] cache=%zu normHits=%llu specHits=%llu drawBinds=%llu",
+    logger("[RouteB][Phase3][Companion] enabled=%d cache=%zu normHits=%llu specHits=%llu drawBinds=%llu ogreLogSkip=%llu",
+           IsCompanionLookupEnabled() ? 1 : 0,
            g_companion_cache.size(),
            static_cast<unsigned long long>(g_companion_norm_hits.load(std::memory_order_relaxed)),
            static_cast<unsigned long long>(g_companion_spec_hits.load(std::memory_order_relaxed)),
-           static_cast<unsigned long long>(g_companion_draw_binds.load(std::memory_order_relaxed)));
+           static_cast<unsigned long long>(g_companion_draw_binds.load(std::memory_order_relaxed)),
+           static_cast<unsigned long long>(g_ogre_log_suppressed.load(std::memory_order_relaxed)));
 
     struct Row {
         uint64_t hits = 0;

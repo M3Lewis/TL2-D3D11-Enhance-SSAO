@@ -7,6 +7,7 @@
 #include <cstring>
 #include <new>
 
+#include "frame_profiler.h"
 #include "hlsl_cbuffer_fastpath.h"
 #include "hook_utils.h"
 
@@ -130,7 +131,7 @@ struct ScopedManualLayerNormalize {
     }
 
     ~ScopedManualLayerNormalize() {
-        if (layers && tls_manual_snapshot.has_any) {
+        if (layers && tls_manual_snapshot.has_raw_backup) {
             RestoreManualLayers(layers, count, tls_manual_snapshot);
         }
     }
@@ -208,11 +209,30 @@ uintptr_t __fastcall HookGetFixedFuncShaderPrograms(
     const void* lang,
     uintptr_t vdecl,
     uintptr_t ff_state) {
+    const uint64_t before_unique = g_unique_manual_shaders.load(std::memory_order_relaxed);
+    const uint64_t t0 = ProfilerNowTicks();
     ScopedManualLayerNormalize guard(ff_state, &tls_manual_snapshot);
     if (tls_manual_snapshot.has_any) {
         g_normalized_lookups.fetch_add(1, std::memory_order_relaxed);
     }
-    return g_orig_get_programs(self, lang, vdecl, ff_state);
+    const uintptr_t ret = g_orig_get_programs(self, lang, vdecl, ff_state);
+    const uint64_t after_unique = g_unique_manual_shaders.load(std::memory_order_relaxed);
+    if (after_unique > before_unique) {
+        ProfilerAddFfGenTicks(ProfilerNowTicks() - t0);
+        static std::atomic<uint32_t> s_extra_diag_logs{0};
+        if (after_unique > 128 && g_log && ff_state && s_extra_diag_logs.fetch_add(1, std::memory_order_relaxed) < 8) {
+            const auto* hdr = reinterpret_cast<const uint8_t*>(ff_state);
+            char hex[80]{};
+            for (int i = 0; i < 24; ++i) {
+                std::snprintf(hex + i * 3, sizeof(hex) - static_cast<size_t>(i * 3), "%02X ", hdr[i]);
+            }
+            g_log("[RouteB][FFManual][DiagMiss #%llu] layers=%zu gen24=%s",
+                  static_cast<unsigned long long>(after_unique),
+                  guard.count,
+                  hex);
+        }
+    }
+    return ret;
 }
 
 }  // namespace

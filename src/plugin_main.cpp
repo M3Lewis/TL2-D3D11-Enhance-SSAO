@@ -11,6 +11,7 @@
 #include "config_panel.h"
 #include "dxbc_cache.h"
 #include "fixed_func_manual_uniforms.h"
+#include "frame_profiler.h"
 #include "game_time_weather.h"
 #include "hlsl_cbuffer_fastpath.h"
 #include "hook_utils.h"
@@ -151,14 +152,16 @@ void LogAllStats() {
     const auto dxbc = routeb::GetDxbcCacheStats();
     const auto fp = routeb::GetFastPathStats();
     LogLine(
-        "[RouteB][Phase1][Stats] DXBC hits=%llu misses=%llu bypassed=%llu writeErr=%llu",
+        "[RouteB][Phase1][Stats] DXBC hits=%llu (ramHits=%llu) misses=%llu bypassed=%llu writeErr=%llu",
         static_cast<unsigned long long>(dxbc.hits),
+        static_cast<unsigned long long>(dxbc.ram_hits),
         static_cast<unsigned long long>(dxbc.misses),
         static_cast<unsigned long long>(dxbc.bypassed),
         static_cast<unsigned long long>(dxbc.write_errors));
     LogLine(
-        "[RouteB][Phase1][Stats] CB fastHits=%llu fallback=%llu (nullCb=%llu nullP=%llu uninit=%llu bounds=%llu mapFail=%llu) | FFParam hits=%llu misses=%llu skippedMissing=%llu p3Fwd=%llu",
+        "[RouteB][Phase1][Stats] CB fastHits=%llu (shadowSkip=%llu) fallback=%llu (nullCb=%llu nullP=%llu uninit=%llu bounds=%llu mapFail=%llu) | FFParam hits=%llu misses=%llu skippedMissing=%llu p3Fwd=%llu",
         static_cast<unsigned long long>(fp.cb_fast_hits),
+        static_cast<unsigned long long>(fp.cb_shadow_skips),
         static_cast<unsigned long long>(fp.cb_fallback_calls),
         static_cast<unsigned long long>(fp.cb_fb_null_cb),
         static_cast<unsigned long long>(fp.cb_fb_null_params),
@@ -186,13 +189,15 @@ void LogAllStats() {
         static_cast<unsigned long long>(cegui.fallback_skips));
     const auto p3 = routeb::GetPhase3Stats();
     LogLine(
-        "[RouteB][Phase3][Stats] Scene hooked=%d samplerHook=%d samplerCalls=%llu samplerAF=%llu shared=%d setPass=%llu diffOpaque=%llu diffAlpha=%llu skinned=%llu light=%llu rim2D=%llu rimCube=%llu rim3Cube=%llu vsInject=%llu vsVColFix=%llu ffSync=%llu p1SoftPatch=%llu p1SoftBind=%llu",
+        "[RouteB][Phase3][Stats] Scene hooked=%d samplerHook=%d samplerCalls=%llu samplerAF=%llu shared=%d setPass=%llu passCache=%llu/%llu diffOpaque=%llu diffAlpha=%llu skinned=%llu light=%llu rim2D=%llu rimCube=%llu rim3Cube=%llu vsInject=%llu vsVColFix=%llu ffSync=%llu p1SoftPatch=%llu p1SoftBind=%llu",
         p3.hooked ? 1 : 0,
         p3.sampler_hooked ? 1 : 0,
         static_cast<unsigned long long>(p3.sampler_hook_calls),
         static_cast<unsigned long long>(p3.sampler_af_upgrades),
         p3.shared_params_ready ? 1 : 0,
         static_cast<unsigned long long>(p3.setpass_calls),
+        static_cast<unsigned long long>(p3.pass_cache_hits),
+        static_cast<unsigned long long>(p3.pass_cache_misses),
         static_cast<unsigned long long>(p3.diffpass_opaque_binds),
         static_cast<unsigned long long>(p3.diffpass_alpha_binds),
         static_cast<unsigned long long>(p3.skinned_diff_binds),
@@ -207,6 +212,7 @@ void LogAllStats() {
         static_cast<unsigned long long>(p3.p1_soft_particle_binds));
     routeb::LogPhase3PassDiagnostics(LogLine);
     routeb::LogRouteCSurveySummary(LogLine);
+    routeb::LogFrameProfilerSummary(LogLine);
     LogLine(
         "[RouteB][OgreFix] MemoryDataStream readHook=%d seekHook=%d skipHook=%d boundsClamps=%llu",
         g_detour_mem_read.IsInstalled() ? 1 : 0,
@@ -502,6 +508,7 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
     (void)ValidateModulePe(L"OgreGUIRenderer.dll", &ok_gui);
 
     if (ok_d3d && ok_ogre) {
+        routeb::ResetFrameProfiler();
         g_mem_stream_clamps.store(0, std::memory_order_relaxed);
         InstallRootShutdownHook(ogre_base);
         const bool mem_guard_ok = InstallMemoryStreamGuards(ogre_base);

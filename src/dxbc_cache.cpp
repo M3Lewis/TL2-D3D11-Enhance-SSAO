@@ -10,8 +10,10 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
+#include "frame_profiler.h"
 #include "hook_utils.h"
 
 namespace routeb {
@@ -102,9 +104,56 @@ uint64_t g_include_epoch_hi = 0;
 uint64_t g_include_epoch_lo = 0;
 
 std::atomic<uint64_t> g_hits{0};
+std::atomic<uint64_t> g_ram_hits{0};
 std::atomic<uint64_t> g_misses{0};
 std::atomic<uint64_t> g_bypassed{0};
 std::atomic<uint64_t> g_write_errors{0};
+
+struct Hash128Key {
+    uint64_t hi = 0;
+    uint64_t lo = 0;
+    bool operator==(const Hash128Key& o) const noexcept {
+        return hi == o.hi && lo == o.lo;
+    }
+};
+
+struct Hash128KeyHasher {
+    size_t operator()(const Hash128Key& k) const noexcept {
+        return static_cast<size_t>(k.hi ^ (k.lo * 0x9E3779B97F4A7C15ULL));
+    }
+};
+
+constexpr size_t kMaxRamCacheEntries = 4096;
+constexpr size_t kMaxRamCacheBytes = 32U * 1024U * 1024U;
+SRWLOCK g_ram_cache_lock = SRWLOCK_INIT;
+std::unordered_map<Hash128Key, std::vector<uint8_t>, Hash128KeyHasher> g_ram_cache;
+size_t g_ram_cache_bytes = 0;
+
+bool TryReadRamCache(const Hash128Key& key, std::vector<uint8_t>* out_bytes) {
+    ::AcquireSRWLockShared(&g_ram_cache_lock);
+    auto it = g_ram_cache.find(key);
+    const bool found = (it != g_ram_cache.end());
+    if (found) {
+        *out_bytes = it->second;
+    }
+    ::ReleaseSRWLockShared(&g_ram_cache_lock);
+    return found;
+}
+
+void StoreRamCache(const Hash128Key& key, const void* data, size_t size) {
+    if (!data || size == 0 || size > 1024U * 1024U) {
+        return;
+    }
+    ::AcquireSRWLockExclusive(&g_ram_cache_lock);
+    if (g_ram_cache.size() < kMaxRamCacheEntries &&
+        g_ram_cache_bytes + size <= kMaxRamCacheBytes &&
+        g_ram_cache.find(key) == g_ram_cache.end()) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        g_ram_cache.emplace(key, std::vector<uint8_t>(bytes, bytes + size));
+        g_ram_cache_bytes += size;
+    }
+    ::ReleaseSRWLockExclusive(&g_ram_cache_lock);
+}
 
 struct Hash128 {
     uint64_t hi = 0xcbf29ce484222325ULL;
@@ -289,9 +338,10 @@ HRESULT WINAPI HookD3DX11CompileFromMemory(
         }
     }
 
-    const std::wstring cache_path = MakeCacheFilePath(h);
+    const uint64_t t0 = ProfilerNowTicks();
+    const Hash128Key ram_key{h.hi, h.lo};
     std::vector<uint8_t> cached_bytes;
-    if (TryReadCachedBlob(cache_path, h, &cached_bytes)) {
+    if (TryReadRamCache(ram_key, &cached_bytes)) {
         if (ppErrorMsgs) {
             *ppErrorMsgs = nullptr;
         }
@@ -300,6 +350,23 @@ HRESULT WINAPI HookD3DX11CompileFromMemory(
             *pHResult = S_OK;
         }
         g_hits.fetch_add(1, std::memory_order_relaxed);
+        g_ram_hits.fetch_add(1, std::memory_order_relaxed);
+        ProfilerAddDxbcTicks(ProfilerNowTicks() - t0, false);
+        return S_OK;
+    }
+
+    const std::wstring cache_path = MakeCacheFilePath(h);
+    if (TryReadCachedBlob(cache_path, h, &cached_bytes)) {
+        StoreRamCache(ram_key, cached_bytes.data(), cached_bytes.size());
+        if (ppErrorMsgs) {
+            *ppErrorMsgs = nullptr;
+        }
+        *ppShader = new CachedD3DBlob(std::move(cached_bytes));
+        if (pHResult) {
+            *pHResult = S_OK;
+        }
+        g_hits.fetch_add(1, std::memory_order_relaxed);
+        ProfilerAddDxbcTicks(ProfilerNowTicks() - t0, false);
         return S_OK;
     }
 
@@ -310,10 +377,12 @@ HRESULT WINAPI HookD3DX11CompileFromMemory(
     if (SUCCEEDED(hr) && *ppShader != nullptr) {
         const void* ptr = (*ppShader)->GetBufferPointer();
         const SIZE_T sz = (*ppShader)->GetBufferSize();
+        StoreRamCache(ram_key, ptr, sz);
         if (!WriteCachedBlobAtomic(cache_path, h, ptr, sz)) {
             g_write_errors.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    ProfilerAddDxbcTicks(ProfilerNowTicks() - t0, true);
     return hr;
 }
 
@@ -374,11 +443,16 @@ bool InstallDxbcCacheHook(void* d3d11_module_base, LogFn logger) {
 void RemoveDxbcCacheHook() {
     g_iat_compile.Remove();
     g_orig_compile = nullptr;
+    ::AcquireSRWLockExclusive(&g_ram_cache_lock);
+    g_ram_cache.clear();
+    g_ram_cache_bytes = 0;
+    ::ReleaseSRWLockExclusive(&g_ram_cache_lock);
 }
 
 DxbcCacheStats GetDxbcCacheStats() {
     DxbcCacheStats s{};
     s.hits = g_hits.load(std::memory_order_relaxed);
+    s.ram_hits = g_ram_hits.load(std::memory_order_relaxed);
     s.misses = g_misses.load(std::memory_order_relaxed);
     s.bypassed = g_bypassed.load(std::memory_order_relaxed);
     s.write_errors = g_write_errors.load(std::memory_order_relaxed);

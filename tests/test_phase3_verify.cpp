@@ -24,6 +24,7 @@ constexpr char kSymSetPass[] =
     "?_setPass@SceneManager@Ogre@@UEAAPEBVPass@2@PEBV32@_N1@Z";
 constexpr char kSymOgreLogMessage[] =
     "?logMessage@Log@Ogre@@QEAAXAEBV?$basic_string@DU?$char_traits@D@std@@V?$allocator@D@2@@std@@W4LogMessageLevel@2@_N@Z";
+constexpr char kSymPassDtor[] = "??1Pass@Ogre@@UEAA@XZ";
 constexpr uintptr_t kRvaGetFixedFuncSrc = 0x352B0U;
 constexpr uintptr_t kRvaSetFixedFuncParams = 0x37ED0U;
 constexpr uintptr_t kRvaGetFfShaderPrograms = 0x32480U;
@@ -38,6 +39,8 @@ constexpr uint8_t kExpectedSetPass[14] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x18, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55};
 constexpr uint8_t kExpectedOgreLogMessage[16] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x70, 0x20, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x60};
+constexpr uint8_t kExpectedPassDtor[15] = {
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x4C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20};
 constexpr uint8_t kExpectedGetShaderSrc[14] = {
     0x48, 0x8B, 0xC4, 0x48, 0x89, 0x58, 0x08, 0x48, 0x89, 0x50, 0x10, 0x55, 0x56, 0x57};
 constexpr uint8_t kExpectedSetFfParams[14] = {
@@ -80,29 +83,41 @@ bool TestManualNormalizationAndDeclInjection() {
     frame_a[0].alpha.source2 = 0;  // LBS_CURRENT
     frame_a[0].alpha.alpha_arg1 = 0.42f;
 
-    // Stage 1: standard non-manual stage should retain its values identically.
+    // Stage 1: standard non-manual stage with residual floats + uninitialized pad[3] must still
+    // normalize to identical 132B memcmp keys (matching Ogre FixedFuncState::operator<) and restore bit-identically.
     frame_a[1].tex_type = 2;
     frame_a[1].colour.operation = 2;
     frame_a[1].colour.source1 = 1;
     frame_a[1].colour.source2 = 0;
+    frame_a[1].colour.colour_arg1[0] = 0.11f;
     frame_a[1].colour.factor = 0.5f;
+    frame_a[1].pad[0] = 0xAA;
+    frame_a[1].pad[1] = 0xBB;
+    frame_a[1].pad[2] = 0xCC;
 
     std::memcpy(frame_b, frame_a, sizeof(frame_a));
     frame_b[0].colour.colour_arg2[0] = 0.637f;
+    frame_b[0].colour.alpha_arg2 = 0.19f;          // cross-channel float on colour blend
     frame_b[0].colour.factor = 0.87f;
+    frame_b[0].alpha.colour_arg1[2] = 0.77f;       // cross-channel float on alpha blend
     frame_b[0].alpha.alpha_arg1 = 0.91f;
+    frame_b[1].colour.colour_arg1[0] = 0.99f;      // non-manual residual float
+    frame_b[1].colour.factor = 0.12f;
+    frame_b[1].pad[0] = 0x11;
+    frame_b[1].pad[1] = 0x22;
+    frame_b[1].pad[2] = 0x33;
 
     routeb::ManualFrameSnapshot snap_a{};
     routeb::ManualFrameSnapshot snap_b{};
     routeb::CaptureAndNormalizeManualLayers(frame_a, 2, &snap_a);
     routeb::CaptureAndNormalizeManualLayers(frame_b, 2, &snap_b);
 
-    if (!snap_a.has_any || !snap_b.has_any) {
-        std::printf("FAILED: expected has_any=true for manual layers\n");
+    if (!snap_a.has_any || !snap_b.has_any || !snap_a.has_raw_backup || !snap_b.has_raw_backup) {
+        std::printf("FAILED: expected has_any=true and has_raw_backup=true for manual layers\n");
         return false;
     }
     if (std::memcmp(frame_a, frame_b, sizeof(frame_a)) != 0) {
-        std::printf("FAILED: normalized layer keys must match across animated manual float values\n");
+        std::printf("FAILED: normalized layer keys must match across animated manual/cross-channel/non-manual floats & pad[3]\n");
         return false;
     }
 
@@ -110,8 +125,10 @@ bool TestManualNormalizationAndDeclInjection() {
     if (frame_a[0].colour.colour_arg2[0] != 0.639f ||
         frame_a[0].colour.factor != 0.25f ||
         frame_a[0].alpha.alpha_arg1 != 0.42f ||
-        frame_a[1].colour.factor != 0.5f) {
-        std::printf("FAILED: RestoreManualLayers did not preserve exact original float values\n");
+        frame_a[1].colour.colour_arg1[0] != 0.11f ||
+        frame_a[1].colour.factor != 0.5f ||
+        frame_a[1].pad[0] != 0xAA || frame_a[1].pad[1] != 0xBB || frame_a[1].pad[2] != 0xCC) {
+        std::printf("FAILED: RestoreManualLayers did not preserve exact original float & pad bytes\n");
         return false;
     }
 
@@ -591,8 +608,9 @@ int main() {
     const auto* p_sampler = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGetOrCreateSamplerState);
     const auto* p_setpass = reinterpret_cast<const uint8_t*>(::GetProcAddress(ogre, kSymSetPass));
     const auto* p_ogre_log = reinterpret_cast<const uint8_t*>(::GetProcAddress(ogre, kSymOgreLogMessage));
-    if (!p_setpass || !p_ogre_log) {
-        std::printf("FAILED GetProcAddress for SceneManager::_setPass or Log::logMessage\n");
+    const auto* p_pass_dtor = reinterpret_cast<const uint8_t*>(::GetProcAddress(ogre, kSymPassDtor));
+    if (!p_setpass || !p_ogre_log || !p_pass_dtor) {
+        std::printf("FAILED GetProcAddress for SceneManager::_setPass, Log::logMessage, or Pass::~Pass\n");
         return 1;
     }
     const auto* p_getsrc = reinterpret_cast<const uint8_t*>(d3d_base + kRvaGetFixedFuncSrc);
@@ -606,6 +624,7 @@ int main() {
     if (std::memcmp(p_sampler, kExpectedGetSamplerState, sizeof(kExpectedGetSamplerState)) != 0 ||
         std::memcmp(p_setpass, kExpectedSetPass, sizeof(kExpectedSetPass)) != 0 ||
         std::memcmp(p_ogre_log, kExpectedOgreLogMessage, sizeof(kExpectedOgreLogMessage)) != 0 ||
+        std::memcmp(p_pass_dtor, kExpectedPassDtor, sizeof(kExpectedPassDtor)) != 0 ||
         std::memcmp(p_getsrc, kExpectedGetShaderSrc, sizeof(kExpectedGetShaderSrc)) != 0 ||
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
@@ -622,6 +641,7 @@ int main() {
     if (*reinterpret_cast<const uint16_t*>(p_sampler) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_setpass) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_ogre_log) != 0x25FF ||
+        *reinterpret_cast<const uint16_t*>(p_pass_dtor) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_getsrc) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_setff) != 0x25FF ||
         *reinterpret_cast<const uint16_t*>(p_getprog) != 0x25FF ||
@@ -662,6 +682,7 @@ int main() {
     if (std::memcmp(p_sampler, kExpectedGetSamplerState, sizeof(kExpectedGetSamplerState)) != 0 ||
         std::memcmp(p_setpass, kExpectedSetPass, sizeof(kExpectedSetPass)) != 0 ||
         std::memcmp(p_ogre_log, kExpectedOgreLogMessage, sizeof(kExpectedOgreLogMessage)) != 0 ||
+        std::memcmp(p_pass_dtor, kExpectedPassDtor, sizeof(kExpectedPassDtor)) != 0 ||
         std::memcmp(p_getsrc, kExpectedGetShaderSrc, sizeof(kExpectedGetShaderSrc)) != 0 ||
         std::memcmp(p_setff, kExpectedSetFfParams, sizeof(kExpectedSetFfParams)) != 0 ||
         std::memcmp(p_getprog, kExpectedGetFfPrograms, sizeof(kExpectedGetFfPrograms)) != 0 ||
@@ -675,7 +696,9 @@ int main() {
 
     const std::string log = ReadWholeLog("TL2_RouteB_D3D11.log");
     if (log.find("scene_p3=ON") == std::string::npos ||
+        log.find("passCache=1") == std::string::npos ||
         log.find("ogreLog=1") == std::string::npos ||
+        log.find("ramHits=") == std::string::npos ||
         log.find("waterDraw=1") == std::string::npos ||
         log.find("samplerAF=1") == std::string::npos ||
         log.find("[RouteB][Phase3][Stats] Scene hooked=1 samplerHook=1") == std::string::npos ||

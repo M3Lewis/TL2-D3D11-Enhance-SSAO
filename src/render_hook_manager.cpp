@@ -8,6 +8,7 @@
 
 #include "phase3_scene_pipeline.h"
 #include "config_panel.h"
+#include "frame_profiler.h"
 #include "hlsl_cbuffer_fastpath.h"
 
 #define WIN32_LEAN_AND_MEAN
@@ -787,7 +788,9 @@ void TryDispatchAoForFrame(ActiveSceneFrame& frame, const char* trigger_src, uin
     req.ink_tint_mode = GetInkTintMode();
     req.ink_silhouette_pct = GetInkSilhouettePct();
     req.ink_weight_pct = GetInkWeightPct();
+    const uint64_t t_post0 = ProfilerNowTicks();
     const bool ok = ExecuteAoPass(req, g_log);
+    ProfilerAddPostCpuTicks(ProfilerNowTicks() - t_post0);
     frame.particle_depth_ready = ok && sp_on;
     g_world_depth_ready_for_particles.store(frame.particle_depth_ready, std::memory_order_release);
 
@@ -865,7 +868,9 @@ void TryDispatchPostWorldForFrame(ActiveSceneFrame& frame) {
     req.lut_strength_scale = static_cast<float>(GetP2LutStrengthPct()) * 0.01f;
     req.is_desert = IsDesertSceneActive();
     req.is_menu = is_menu;
+    const uint64_t t_post0 = ProfilerNowTicks();
     (void)ExecutePostWorldPass(req, g_log);
+    ProfilerAddPostCpuTicks(ProfilerNowTicks() - t_post0);
     SafeRelease(ctx);
 }
 
@@ -953,7 +958,9 @@ void TryDispatchSmaaForFrame(ActiveSceneFrame& frame) {
     req.smaa_mode = smaa_mode;
     req.proj_22 = frame.proj.m[2][2];
     req.proj_23 = frame.proj.m[2][3];
+    const uint64_t t_post0 = ProfilerNowTicks();
     (void)ExecuteSmaaPass(req, g_log);
+    ProfilerAddPostCpuTicks(ProfilerNowTicks() - t_post0);
     SafeRelease(ctx);
 }
 
@@ -1106,7 +1113,8 @@ void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
             }
         }
         PollRuntimeToggleHotkeys();
-        if (IsRenderWindowReadyForOverlay(rw, rw_hwnd)) {
+        const bool need_overlay = IsConfigPanelOpen() || (g_toast_expire_tick_ms.load(std::memory_order_relaxed) != 0);
+        if (need_overlay && IsRenderWindowReadyForOverlay(rw, rw_hwnd)) {
             DrawToastOverlayForRenderTarget(rw);
             DrawPanelOverlayForRenderTarget(rw);
         }
@@ -1114,10 +1122,13 @@ void __fastcall HookRenderWindowSwapBuffers(void* rw, uint8_t wait_for_vsync) {
     if (g_orig_swap_buffers) {
         static std::atomic<uint32_t> s_consecutive_swap_errors{0};
         ScrubDownstreamStackForSwapBuffers();
+        const uint64_t t_swap0 = ProfilerNowTicks();
         try {
             g_orig_swap_buffers(rw, wait_for_vsync);
+            const uint64_t swap_ticks = ProfilerNowTicks() - t_swap0;
             s_consecutive_swap_errors.store(0, std::memory_order_relaxed);
             NotifyMainSwapBuffersPresented();
+            ProfilerOnFramePresented(swap_ticks, g_log);
         } catch (const std::exception& ex) {
             const uint32_t fail_cnt = s_consecutive_swap_errors.fetch_add(1, std::memory_order_relaxed) + 1;
             const HRESULT removed = QueryDeviceRemovedReasonFromRw(rw);
@@ -1196,17 +1207,79 @@ void RemoveRenderWindowSwapBuffersHook() {
     ::ReleaseSRWLockExclusive(&g_swap_hook_lock);
 }
 
+AuxSceneKind ClassifyAuxRenderTargetName(const std::string& rt_name) {
+    if (rt_name.find("ProjectorRTTLight") != std::string::npos) {
+        return AuxSceneKind::ProjectorLight;
+    }
+    if (rt_name.find("ProjectorRTT") != std::string::npos) {
+        return AuxSceneKind::ProjectorShadow;
+    }
+    if (rt_name.find("/rt0") != std::string::npos || rt_name.find("/rt1") != std::string::npos) {
+        return AuxSceneKind::CompositorRt;
+    }
+    return AuxSceneKind::OtherAux;
+}
+
+bool IsAuxScratchRenderTargetName(const std::string& rt_name) {
+    return ClassifyAuxRenderTargetName(rt_name) != AuxSceneKind::OtherAux;
+}
+
+thread_local int t_rs_nest_depth = 0;
+thread_local uint64_t t_rs_child_ticks[16]{};
+thread_local bool t_rs_aux_stack[16]{};
+
+struct ScopedRenderScenePerfAndAux {
+    uint64_t t0 = 0;
+    int depth = 0;
+    bool is_main_world = false;
+    bool prev_aux = false;
+    AuxSceneKind aux_kind = AuxSceneKind::OtherAux;
+
+    explicit ScopedRenderScenePerfAndAux(bool aux_rtt, AuxSceneKind kind)
+        : t0(ProfilerNowTicks()), depth(t_rs_nest_depth++), aux_kind(kind) {
+        if (depth >= 0 && depth < 16) {
+            t_rs_child_ticks[depth] = 0;
+            prev_aux = (depth > 0) ? t_rs_aux_stack[depth - 1] : false;
+            t_rs_aux_stack[depth] = aux_rtt;
+        }
+        SetPhase3AuxRttScope(aux_rtt);
+    }
+
+    ~ScopedRenderScenePerfAndAux() {
+        const uint64_t elapsed = ProfilerNowTicks() - t0;
+        uint64_t child = 0;
+        if (depth >= 0 && depth < 16) {
+            child = t_rs_child_ticks[depth];
+            if (depth > 0) {
+                t_rs_child_ticks[depth - 1] += elapsed;
+            }
+        }
+        --t_rs_nest_depth;
+        SetPhase3AuxRttScope(prev_aux);
+        const uint64_t self_ticks = (elapsed > child) ? (elapsed - child) : 0ULL;
+        if (is_main_world) {
+            ProfilerAddMainSceneTicks(self_ticks);
+        } else {
+            ProfilerAddAuxSceneTicks(self_ticks, aux_kind);
+        }
+    }
+};
+
 void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_overlays) {
     g_render_scene_calls.fetch_add(1, std::memory_order_relaxed);
     if (!g_orig_render_scene) {
         return;
     }
-    if (!g_swap_hooked.load(std::memory_order_acquire) && vp && g_api.vp_get_target && g_api.rt_get_name) {
-        if (void* swap_rt = g_api.vp_get_target(vp)) {
-            const std::string& swap_rt_name = g_api.rt_get_name(swap_rt);
-            if (swap_rt_name.rfind("rtt/", 0) != 0 && swap_rt_name.find("RTT") == std::string::npos) {
-                InstallRenderWindowSwapBuffersHook(swap_rt, swap_rt_name);
-            }
+
+    void* rt_pre = (vp && g_api.vp_get_target) ? g_api.vp_get_target(vp) : nullptr;
+    const std::string* rt_name_pre = (rt_pre && g_api.rt_get_name) ? &g_api.rt_get_name(rt_pre) : nullptr;
+    const AuxSceneKind aux_kind = rt_name_pre ? ClassifyAuxRenderTargetName(*rt_name_pre) : AuxSceneKind::OtherAux;
+    const bool is_aux_rtt = (aux_kind != AuxSceneKind::OtherAux);
+    ScopedRenderScenePerfAndAux perf_guard(is_aux_rtt, aux_kind);
+
+    if (!g_swap_hooked.load(std::memory_order_acquire) && rt_pre && rt_name_pre) {
+        if (rt_name_pre->rfind("rtt/", 0) != 0 && rt_name_pre->find("RTT") == std::string::npos) {
+            InstallRenderWindowSwapBuffersHook(rt_pre, *rt_name_pre);
         }
     }
     if (g_scene_depth == 0 && !g_swap_hooked.load(std::memory_order_relaxed)) {
@@ -1232,7 +1305,7 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
     }
 
     void* active_cam = cam ? cam : (g_api.vp_get_camera ? g_api.vp_get_camera(vp) : nullptr);
-    void* rt = g_api.vp_get_target ? g_api.vp_get_target(vp) : nullptr;
+    void* rt = rt_pre;
     if (!active_cam || !rt) {
         const bool prev_ready = g_world_depth_ready_for_particles.exchange(false, std::memory_order_acq_rel);
         g_orig_render_scene(sm, cam, vp, show_overlays);
@@ -1251,11 +1324,15 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
 
     const std::string& sm_str = g_api.sm_get_name(sm);
     const std::string& cam_str = g_api.cam_get_name(active_cam);
-    bool ao_eligible =
-        need_depth_pipeline &&
+    const bool main_world_match =
         world_cand &&
         (sm_str == "SMInstance") &&
-        (cam_str == "PlayerCam");
+        (cam_str == "PlayerCam") &&
+        rt_name_pre &&
+        IsMainWorldRenderTargetName(*rt_name_pre);
+    perf_guard.is_main_world = main_world_match;
+
+    bool ao_eligible = need_depth_pipeline && main_world_match;
     bool filter_eligible =
         need_filter_fallback &&
         world_cand &&
@@ -1263,15 +1340,9 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
         (cam_str == "PlayerCam") &&
         (show_overlays != 0);
 
-    const std::string* rt_str_ptr = nullptr;
-    if (survey_on || ao_eligible || filter_eligible) {
-        rt_str_ptr = &g_api.rt_get_name(rt);
-        if (ao_eligible && !IsMainWorldRenderTargetName(*rt_str_ptr)) {
-            ao_eligible = false;
-        }
-        if (filter_eligible && rt_str_ptr->rfind("rtt/", 0) == 0) {
-            filter_eligible = false;
-        }
+    const std::string* rt_str_ptr = rt_name_pre;
+    if (filter_eligible && rt_str_ptr && rt_str_ptr->rfind("rtt/", 0) == 0) {
+        filter_eligible = false;
     }
 
     ActiveSceneFrame& frame = g_scene_stack[g_scene_depth++];
@@ -1293,6 +1364,7 @@ void __fastcall HookRenderScene(void* sm, void* cam, void* vp, uint8_t show_over
     frame.proj = proj;
     if (ao_eligible) {
         UpdateRainWetnessPerFrame();
+        RefreshPhase3FrameSnapshot();
         (void)ConsumeFrameWaterPassHint();
         ResetCapturedDirectionalLight();
         SetWaterPassActive(false);

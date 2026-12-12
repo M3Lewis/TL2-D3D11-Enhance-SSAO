@@ -4,12 +4,15 @@
 #include <windows.h>
 
 #include <atomic>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
+#include "frame_profiler.h"
 #include "hook_utils.h"
 
 namespace routeb {
@@ -145,10 +148,61 @@ using ParamMap = std::unordered_map<std::string, CachedParamDef, TransparentStri
 
 SRWLOCK g_cache_lock = SRWLOCK_INIT;
 std::unordered_map<uintptr_t, ParamMap> g_param_cache;
-std::atomic<uint64_t> g_cache_epoch{1};
+// Why NOT: do not collapse back to a single global epoch —
+// destroying any short-lived particle/monster GpuProgramParameters would invalidate all 2048
+// thread-local L1 slots at once; 64 pointer-hashed buckets isolate invalidation to 1/64 of slots.
+constexpr size_t kEpochBuckets = 64;
+std::array<std::atomic<uint64_t>, kEpochBuckets> g_bucket_epoch{};
+
+size_t ParamEpochBucket(uintptr_t params) noexcept {
+    return (static_cast<size_t>(params >> 6) ^ static_cast<size_t>(params >> 14)) & (kEpochBuckets - 1);
+}
+
+uint64_t LoadParamBucketEpoch(uintptr_t params) noexcept {
+    return g_bucket_epoch[ParamEpochBucket(params)].load(std::memory_order_acquire) + 1ULL;
+}
+
+void BumpParamBucketEpoch(uintptr_t params) noexcept {
+    g_bucket_epoch[ParamEpochBucket(params)].fetch_add(1ULL, std::memory_order_release);
+}
+
+void BumpAllParamBucketEpochs() noexcept {
+    for (auto& b : g_bucket_epoch) {
+        b.fetch_add(1ULL, std::memory_order_release);
+    }
+}
+
+struct CachedScratchTable {
+    uintptr_t params = 0;
+    uint64_t epoch = 0;
+    int32_t offsets[18]{};
+};
+constexpr size_t kMaxScratchTables = 16;
+SRWLOCK g_scratch_lock = SRWLOCK_INIT;
+CachedScratchTable g_scratch_tables[kMaxScratchTables]{};
+size_t g_scratch_table_count = 0;
 
 std::atomic<uint64_t> g_cb_fast_hits{0};
+std::atomic<uint64_t> g_cb_shadow_skips{0};
 std::atomic<uint64_t> g_cb_fallback_calls{0};
+std::atomic<uint64_t> g_cb_shadow_gen{1};
+
+constexpr size_t kCbShadowSlots = 512;
+constexpr size_t kCbShadowMaxBytes = 4096;
+
+struct CbShadowSlot {
+    uint64_t gen = 0;
+    void* cb = nullptr;
+    uintptr_t prog_a1 = 0;
+    uint32_t var_count = 0;
+    uint32_t cb_size = 0;
+    std::vector<uint8_t> data;
+};
+
+inline size_t HashCbPtr(void* cb) noexcept {
+    const uintptr_t p = reinterpret_cast<uintptr_t>(cb);
+    return static_cast<size_t>((p >> 5) ^ (p >> 13));
+}
 std::atomic<uint64_t> g_cb_fb_null_cb{0};
 std::atomic<uint64_t> g_cb_fb_null_params{0};
 std::atomic<uint64_t> g_cb_fb_uninit{0};
@@ -207,6 +261,7 @@ void* __fastcall HookGetConstantBuffer(uintptr_t a1, uintptr_t* a2) {
         ReleaseSharedPtrGpuParams(a2);
         return nullptr;
     }
+    const uint64_t t0 = ProfilerNowTicks();
 
     const uint32_t var_count = *reinterpret_cast<const uint32_t*>(a1 + 716);
     const auto* vars = *reinterpret_cast<const ShaderVarWithPosInBuf* const*>(a1 + 1048);
@@ -214,7 +269,9 @@ void* __fastcall HookGetConstantBuffer(uintptr_t a1, uintptr_t* a2) {
     if (!params || (var_count > 0 && !vars)) {
         g_cb_fb_null_params.fetch_add(1, std::memory_order_relaxed);
         g_cb_fallback_calls.fetch_add(1, std::memory_order_relaxed);
-        return g_orig_get_cb(a1, a2);
+        void* r = g_orig_get_cb(a1, a2);
+        ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+        return r;
     }
 
     const auto* float_begin = *reinterpret_cast<const uint8_t* const*>(params + 8);
@@ -225,28 +282,79 @@ void* __fastcall HookGetConstantBuffer(uintptr_t a1, uintptr_t* a2) {
     const size_t float_bytes = (float_begin && float_end >= float_begin) ? static_cast<size_t>(float_end - float_begin) : 0;
     const size_t int_bytes = (int_begin && int_end >= int_begin) ? static_cast<size_t>(int_end - int_begin) : 0;
 
+    thread_local CbShadowSlot tls_cb_shadow[kCbShadowSlots]{};
+    CbShadowSlot& shadow_slot = tls_cb_shadow[HashCbPtr(cb) & (kCbShadowSlots - 1)];
+
+    uint32_t max_end = 0;
     for (uint32_t i = 0; i < var_count; ++i) {
         const auto& v = vars[i];
         if (v.isInitialized != 1) {
+            if (shadow_slot.cb == cb) {
+                shadow_slot.gen = 0;
+            }
             g_cb_fb_uninit.fetch_add(1, std::memory_order_relaxed);
             g_cb_fallback_calls.fetch_add(1, std::memory_order_relaxed);
-            return g_orig_get_cb(a1, a2);
+            void* r = g_orig_get_cb(a1, a2);
+            ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+            return r;
         }
         const size_t avail = v.isFloat ? float_bytes : int_bytes;
         const size_t byte_off = static_cast<size_t>(v.physicalIndex) * 4;
         if (byte_off > avail || v.size > (avail - byte_off)) {
+            if (shadow_slot.cb == cb) {
+                shadow_slot.gen = 0;
+            }
             g_cb_fb_bounds.fetch_add(1, std::memory_order_relaxed);
             g_cb_fallback_calls.fetch_add(1, std::memory_order_relaxed);
-            return g_orig_get_cb(a1, a2);
+            void* r = g_orig_get_cb(a1, a2);
+            ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+            return r;
+        }
+        const uint64_t end64 = static_cast<uint64_t>(v.posInBuf) + static_cast<uint64_t>(v.size);
+        if (end64 > max_end) {
+            max_end = (end64 <= kCbShadowMaxBytes) ? static_cast<uint32_t>(end64) : (kCbShadowMaxBytes + 1U);
+        }
+    }
+
+    const uint64_t cur_shadow_gen = g_cb_shadow_gen.load(std::memory_order_acquire);
+    const bool shadow_eligible = (var_count > 0 && max_end > 0 && max_end <= kCbShadowMaxBytes);
+    if (shadow_eligible &&
+        shadow_slot.gen == cur_shadow_gen &&
+        shadow_slot.cb == cb &&
+        shadow_slot.prog_a1 == a1 &&
+        shadow_slot.var_count == var_count &&
+        shadow_slot.cb_size == max_end &&
+        shadow_slot.data.size() >= max_end) {
+        const uint8_t* shadow_base = shadow_slot.data.data();
+        bool dirty = false;
+        for (uint32_t i = 0; i < var_count; ++i) {
+            const auto& v = vars[i];
+            const uint8_t* src_base = v.isFloat ? float_begin : int_begin;
+            if (std::memcmp(shadow_base + v.posInBuf, src_base + (v.physicalIndex * 4), v.size) != 0) {
+                dirty = true;
+                break;
+            }
+        }
+        if (!dirty) {
+            ReleaseSharedPtrGpuParams(a2);
+            g_cb_shadow_skips.fetch_add(1, std::memory_order_relaxed);
+            g_cb_fast_hits.fetch_add(1, std::memory_order_relaxed);
+            ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+            return cb;
         }
     }
 
     const uintptr_t dev_wrap = *reinterpret_cast<const uintptr_t*>(a1 + 688);
     void* ctx = dev_wrap ? *reinterpret_cast<void**>(dev_wrap + 8) : nullptr;
     if (!ctx) {
+        if (shadow_slot.cb == cb) {
+            shadow_slot.gen = 0;
+        }
         g_cb_fb_map_fail.fetch_add(1, std::memory_order_relaxed);
         g_cb_fallback_calls.fetch_add(1, std::memory_order_relaxed);
-        return g_orig_get_cb(a1, a2);
+        void* r = g_orig_get_cb(a1, a2);
+        ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+        return r;
     }
 
     auto* ctx_vtable = *reinterpret_cast<uintptr_t**>(ctx);
@@ -258,27 +366,53 @@ void* __fastcall HookGetConstantBuffer(uintptr_t a1, uintptr_t* a2) {
     D3D11MappedSubresourceCompat mapped{};
     const HRESULT hr = map_fn(ctx, cb, 0, 4 /* D3D11_MAP_WRITE_DISCARD */, 0, &mapped);
     if (FAILED(hr) || !mapped.pData) {
+        if (shadow_slot.cb == cb) {
+            shadow_slot.gen = 0;
+        }
         g_cb_fb_map_fail.fetch_add(1, std::memory_order_relaxed);
         g_cb_fallback_calls.fetch_add(1, std::memory_order_relaxed);
-        return g_orig_get_cb(a1, a2);
+        void* r = g_orig_get_cb(a1, a2);
+        ProfilerAddCbTicks(ProfilerNowTicks() - t0);
+        return r;
     }
 
     auto* dst_base = static_cast<uint8_t*>(mapped.pData);
+    uint8_t* shadow_dst = nullptr;
+    if (shadow_eligible) {
+        if (shadow_slot.data.size() < max_end) {
+            shadow_slot.data.resize(max_end, 0);
+        }
+        shadow_dst = shadow_slot.data.data();
+    }
     for (uint32_t i = 0; i < var_count; ++i) {
         const auto& v = vars[i];
         const uint8_t* src_base = v.isFloat ? float_begin : int_begin;
-        std::memcpy(dst_base + v.posInBuf, src_base + (v.physicalIndex * 4), v.size);
+        const uint8_t* src_ptr = src_base + (v.physicalIndex * 4);
+        std::memcpy(dst_base + v.posInBuf, src_ptr, v.size);
+        if (shadow_dst) {
+            std::memcpy(shadow_dst + v.posInBuf, src_ptr, v.size);
+        }
     }
 
     unmap_fn(ctx, cb, 0);
+    if (shadow_dst) {
+        shadow_slot.gen = cur_shadow_gen;
+        shadow_slot.cb = cb;
+        shadow_slot.prog_a1 = a1;
+        shadow_slot.var_count = var_count;
+        shadow_slot.cb_size = max_end;
+    } else if (shadow_slot.cb == cb) {
+        shadow_slot.gen = 0;
+    }
     ReleaseSharedPtrGpuParams(a2);
     g_cb_fast_hits.fetch_add(1, std::memory_order_relaxed);
+    ProfilerAddCbTicks(ProfilerNowTicks() - t0);
     return cb;
 }
 
 CachedParamDef ResolveParamCached(uintptr_t params, const void* msvc_str) {
     const std::string_view sv = static_cast<const MsvcStringRaw*>(msvc_str)->View();
-    const uint64_t cur_epoch = g_cache_epoch.load(std::memory_order_acquire);
+    const uint64_t cur_epoch = LoadParamBucketEpoch(params);
     const bool use_l1 = (sv.size() <= kL1MaxNameLen);
     thread_local L1ParamEntry tls_l1[kL1CacheSlots]{};
 
@@ -304,7 +438,7 @@ CachedParamDef ResolveParamCached(uintptr_t params, const void* msvc_str) {
         if (kit != pit->second.end()) {
             const CachedParamDef found = kit->second;
             ::ReleaseSRWLockShared(&g_cache_lock);
-            if (l1_slot && cur_epoch == g_cache_epoch.load(std::memory_order_acquire)) {
+            if (l1_slot && cur_epoch == LoadParamBucketEpoch(params)) {
                 l1_slot->epoch = cur_epoch;
                 l1_slot->params = params;
                 l1_slot->hash = l1_hash;
@@ -332,7 +466,7 @@ CachedParamDef ResolveParamCached(uintptr_t params, const void* msvc_str) {
     g_param_cache[params].emplace(std::move(key), resolved);
     ::ReleaseSRWLockExclusive(&g_cache_lock);
 
-    if (l1_slot && cur_epoch == g_cache_epoch.load(std::memory_order_acquire)) {
+    if (l1_slot && cur_epoch == LoadParamBucketEpoch(params)) {
         l1_slot->epoch = cur_epoch;
         l1_slot->params = params;
         l1_slot->hash = l1_hash;
@@ -434,7 +568,15 @@ void __fastcall HookOgreGpuParamsDtor(uintptr_t params) {
     const size_t erased = g_param_cache.erase(params);
     ::ReleaseSRWLockExclusive(&g_cache_lock);
     if (erased > 0) {
-        g_cache_epoch.fetch_add(1, std::memory_order_release);
+        BumpParamBucketEpoch(params);
+        ::AcquireSRWLockExclusive(&g_scratch_lock);
+        for (size_t i = 0; i < g_scratch_table_count; ++i) {
+            if (g_scratch_tables[i].params == params) {
+                g_scratch_tables[i].params = 0;
+                g_scratch_tables[i].epoch = 0;
+            }
+        }
+        ::ReleaseSRWLockExclusive(&g_scratch_lock);
     }
     g_orig_ogre_dtor(params);
 }
@@ -657,12 +799,17 @@ void RemovePhase1FastPaths() {
     ::AcquireSRWLockExclusive(&g_cache_lock);
     g_param_cache.clear();
     ::ReleaseSRWLockExclusive(&g_cache_lock);
-    g_cache_epoch.fetch_add(1, std::memory_order_release);
+    ::AcquireSRWLockExclusive(&g_scratch_lock);
+    g_scratch_table_count = 0;
+    ::ReleaseSRWLockExclusive(&g_scratch_lock);
+    BumpAllParamBucketEpochs();
+    g_cb_shadow_gen.fetch_add(1ULL, std::memory_order_release);
 }
 
 FastPathStats GetFastPathStats() {
     FastPathStats s{};
     s.cb_fast_hits = g_cb_fast_hits.load(std::memory_order_relaxed);
+    s.cb_shadow_skips = g_cb_shadow_skips.load(std::memory_order_relaxed);
     s.cb_fallback_calls = g_cb_fallback_calls.load(std::memory_order_relaxed);
     s.cb_fb_null_cb = g_cb_fb_null_cb.load(std::memory_order_relaxed);
     s.cb_fb_null_params = g_cb_fb_null_params.load(std::memory_order_relaxed);
@@ -735,15 +882,41 @@ bool WriteExplicitPsNamedFloat(uintptr_t params, const char* name, float v) {
     return WriteCachedFloatParamByMsvcStr(params, &key, &v, sizeof(float));
 }
 
+int32_t ResolveFloatParamByteOffset(uintptr_t params, const char* name) {
+    if (!params || !name || !g_find_named_def) {
+        return -1;
+    }
+    static_assert(sizeof(std::string) == sizeof(MsvcStringRaw), "std::string ABI mismatch");
+    const std::string key(name);
+    const CachedParamDef def = ResolveParamCached(params, &key);
+    if (!def.found || def.is_int || def.physical_index > 0x0FFFFFFFULL) {
+        return -1;
+    }
+    return static_cast<int32_t>(def.physical_index * 4ULL);
+}
+
+void WriteFloatParamAtByteOffset(uintptr_t params, int32_t byte_offset, const void* src, size_t size) {
+    if (!params || byte_offset < 0 || !src || size == 0) {
+        return;
+    }
+    auto* base = *reinterpret_cast<uint8_t* const*>(params + 8);
+    auto* end = *reinterpret_cast<uint8_t* const*>(params + 16);
+    const size_t avail = (base && end >= base) ? static_cast<size_t>(end - base) : 0;
+    const size_t off = static_cast<size_t>(byte_offset);
+    if (off <= avail && size <= (avail - off)) {
+        std::memcpy(base + off, src, size);
+    }
+}
+
 void ResetExplicitPsLightingScratch(uintptr_t params) {
     if (!params || !g_find_named_def) {
         return;
     }
     struct ScratchResetSpec {
-        std::string name;
+        const char* name;
         size_t size;
     };
-    static const ScratchResetSpec kResetSpecs[] = {
+    static constexpr ScratchResetSpec kResetSpecs[18] = {
         {"DirectionalLight0_Diffuse", sizeof(float) * 4},
         {"DirectionalLight0_Direction", sizeof(float) * 4},
         {"BaseLightAmbient", sizeof(float) * 4},
@@ -765,10 +938,56 @@ void ResetExplicitPsLightingScratch(uintptr_t params) {
     };
     static constexpr float kZero4[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-    for (const auto& spec : kResetSpecs) {
-        const CachedParamDef d = ResolveParamCached(params, &spec.name);
-        if (d.found) {
-            WriteCachedParam(params, d, kZero4, spec.size);
+    const uint64_t cur_epoch = LoadParamBucketEpoch(params);
+    int32_t local_offsets[18];
+    bool found = false;
+
+    ::AcquireSRWLockShared(&g_scratch_lock);
+    for (size_t i = 0; i < g_scratch_table_count; ++i) {
+        if (g_scratch_tables[i].params == params && g_scratch_tables[i].epoch == cur_epoch) {
+            std::memcpy(local_offsets, g_scratch_tables[i].offsets, sizeof(local_offsets));
+            found = true;
+            break;
+        }
+    }
+    ::ReleaseSRWLockShared(&g_scratch_lock);
+
+    if (!found) {
+        for (size_t i = 0; i < 18; ++i) {
+            local_offsets[i] = ResolveFloatParamByteOffset(params, kResetSpecs[i].name);
+        }
+        ::AcquireSRWLockExclusive(&g_scratch_lock);
+        size_t slot = g_scratch_table_count;
+        for (size_t i = 0; i < g_scratch_table_count; ++i) {
+            if (g_scratch_tables[i].params == params || g_scratch_tables[i].params == 0) {
+                slot = i;
+                break;
+            }
+        }
+        if (slot == g_scratch_table_count && g_scratch_table_count < kMaxScratchTables) {
+            ++g_scratch_table_count;
+        }
+        if (slot < kMaxScratchTables) {
+            g_scratch_tables[slot].params = params;
+            g_scratch_tables[slot].epoch = cur_epoch;
+            std::memcpy(g_scratch_tables[slot].offsets, local_offsets, sizeof(local_offsets));
+        }
+        ::ReleaseSRWLockExclusive(&g_scratch_lock);
+    }
+
+    auto* base = *reinterpret_cast<uint8_t* const*>(params + 8);
+    auto* end = *reinterpret_cast<uint8_t* const*>(params + 16);
+    if (!base || end < base) {
+        return;
+    }
+    const size_t avail = static_cast<size_t>(end - base);
+    for (size_t i = 0; i < 18; ++i) {
+        const int32_t off = local_offsets[i];
+        if (off >= 0) {
+            const size_t uoff = static_cast<size_t>(off);
+            if (uoff <= avail && kResetSpecs[i].size <= (avail - uoff)) {
+                std::memcpy(base + uoff, kZero4, kResetSpecs[i].size);
+            }
         }
     }
 }

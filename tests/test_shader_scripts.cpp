@@ -295,6 +295,10 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    if (is_d3d11) {
+        ::SetEnvironmentVariableA("TL2_COMPANION_MAPS", "1");
+    }
+
     ::SetDllDirectoryW(LR"(H:\Steam\steamapps\Common\Torchlight II)");
     ::SetCurrentDirectoryW(LR"(H:\Steam\steamapps\Common\Torchlight II)");
 
@@ -416,7 +420,12 @@ int main(int argc, char** argv) {
             std::printf("[FAIL] d3d11 P1 soft particle FixedFunc patching did not run in TL2_RouteB_D3D11.log\n");
             return 9;
         }
-        std::printf("[PASS] d3d11 toast overlay + companion _tl2n/_tl2s + RimLit3CubePS + P1 soft particle patching verified cleanly!\n");
+        if (route_log.find("shadowSkip=") == std::string::npos ||
+            route_log.find("ogreLogSkip=") == std::string::npos) {
+            std::printf("[FAIL] d3d11 Phase 2 perf stats (shadowSkip/ogreLogSkip) missing in TL2_RouteB_D3D11.log\n");
+            return 10;
+        }
+        std::printf("[PASS] d3d11 toast overlay + companion _tl2n/_tl2s + RimLit3CubePS + P1 soft particle + Phase2 perf verified cleanly!\n");
     }
     return exit_code;
 }

@@ -46,17 +46,22 @@ struct ManualStageSnapshot {
     bool has_alpha_arg1 = false;
     bool has_alpha_arg2 = false;
     bool has_alpha_factor = false;
+    bool has_raw_backup = false;
     float col_arg1[4] = {};
     float col_arg2[4] = {};
     float col_factor = 0.0f;
     float alpha_arg1 = 0.0f;
     float alpha_arg2 = 0.0f;
     float alpha_factor = 0.0f;
+    float raw_colour_floats[11] = {};
+    float raw_alpha_floats[11] = {};
+    uint8_t raw_pad[3] = {};
 };
 
 struct ManualFrameSnapshot {
     size_t layer_count = 0;
     bool has_any = false;
+    bool has_raw_backup = false;
     ManualStageSnapshot stages[kMaxFfTextureStages]{};
 };
 
@@ -80,6 +85,12 @@ struct FixedFuncManualStats {
     uint64_t param_updates = 0;
 };
 
+// Why NOT: do not simplify to zeroing only the 6 active LBS_MANUAL/LBX_BLEND_MANUAL fields —
+// RenderSystem_Direct3D11.dll FixedFuncState::operator< (RVA 0x32D90) runs a raw byte-for-byte
+// memcmp(layers, count * 132) over the entire OgreTextureLayerStateRaw array. Any animated
+// cross-channel float (e.g. colour.alpha_arg*, alpha.colour_arg*), non-manual residual float,
+// or uninitialized tail pad[3] busts Ogre's mShaderCache tens of thousands of times per session
+// and regenerates identical HLSL/D3D11 shader objects.
 inline void CaptureAndNormalizeManualLayers(
     OgreTextureLayerStateRaw* layers,
     size_t count,
@@ -89,6 +100,7 @@ inline void CaptureAndNormalizeManualLayers(
     }
     out_snapshot->layer_count = 0;
     out_snapshot->has_any = false;
+    out_snapshot->has_raw_backup = false;
     if (!layers || count == 0) {
         return;
     }
@@ -103,33 +115,40 @@ inline void CaptureAndNormalizeManualLayers(
         if (layer.colour.source1 == kLayerBlendSrcManual) {
             dst.has_col_arg1 = true;
             std::memcpy(dst.col_arg1, layer.colour.colour_arg1, sizeof(dst.col_arg1));
-            std::memset(layer.colour.colour_arg1, 0, sizeof(layer.colour.colour_arg1));
         }
         if (layer.colour.source2 == kLayerBlendSrcManual) {
             dst.has_col_arg2 = true;
             std::memcpy(dst.col_arg2, layer.colour.colour_arg2, sizeof(dst.col_arg2));
-            std::memset(layer.colour.colour_arg2, 0, sizeof(layer.colour.colour_arg2));
         }
         if (layer.colour.operation == kLayerBlendOpManual) {
             dst.has_col_factor = true;
             dst.col_factor = layer.colour.factor;
-            layer.colour.factor = 0.0f;
         }
         if (layer.alpha.source1 == kLayerBlendSrcManual) {
             dst.has_alpha_arg1 = true;
             dst.alpha_arg1 = layer.alpha.alpha_arg1;
-            layer.alpha.alpha_arg1 = 0.0f;
         }
         if (layer.alpha.source2 == kLayerBlendSrcManual) {
             dst.has_alpha_arg2 = true;
             dst.alpha_arg2 = layer.alpha.alpha_arg2;
-            layer.alpha.alpha_arg2 = 0.0f;
         }
         if (layer.alpha.operation == kLayerBlendOpManual) {
             dst.has_alpha_factor = true;
             dst.alpha_factor = layer.alpha.factor;
-            layer.alpha.factor = 0.0f;
         }
+
+        static_assert(
+            offsetof(OgreLayerBlendModeExRaw, colour_arg1) == 16 &&
+            sizeof(OgreLayerBlendModeExRaw) - offsetof(OgreLayerBlendModeExRaw, colour_arg1) == sizeof(dst.raw_colour_floats),
+            "OgreLayerBlendModeExRaw float payload must be 44 contiguous bytes");
+        std::memcpy(dst.raw_colour_floats, layer.colour.colour_arg1, sizeof(dst.raw_colour_floats));
+        std::memcpy(dst.raw_alpha_floats, layer.alpha.colour_arg1, sizeof(dst.raw_alpha_floats));
+        std::memcpy(dst.raw_pad, layer.pad, sizeof(dst.raw_pad));
+        std::memset(layer.colour.colour_arg1, 0, sizeof(dst.raw_colour_floats));
+        std::memset(layer.alpha.colour_arg1, 0, sizeof(dst.raw_alpha_floats));
+        std::memset(layer.pad, 0, sizeof(layer.pad));
+        dst.has_raw_backup = true;
+        out_snapshot->has_raw_backup = true;
 
         if (dst.has_col_arg1 || dst.has_col_arg2 || dst.has_col_factor ||
             dst.has_alpha_arg1 || dst.has_alpha_arg2 || dst.has_alpha_factor) {
@@ -142,13 +161,19 @@ inline void RestoreManualLayers(
     OgreTextureLayerStateRaw* layers,
     size_t count,
     const ManualFrameSnapshot& snapshot) {
-    if (!layers || count == 0 || !snapshot.has_any) {
+    if (!layers || count == 0 || (!snapshot.has_raw_backup && !snapshot.has_any)) {
         return;
     }
     const size_t n = (std::min)(count, snapshot.layer_count);
     for (size_t i = 0; i < n; ++i) {
         auto& layer = layers[i];
         const auto& src = snapshot.stages[i];
+        if (src.has_raw_backup) {
+            std::memcpy(layer.colour.colour_arg1, src.raw_colour_floats, sizeof(src.raw_colour_floats));
+            std::memcpy(layer.alpha.colour_arg1, src.raw_alpha_floats, sizeof(src.raw_alpha_floats));
+            std::memcpy(layer.pad, src.raw_pad, sizeof(src.raw_pad));
+            continue;
+        }
         if (src.has_col_arg1) {
             std::memcpy(layer.colour.colour_arg1, src.col_arg1, sizeof(src.col_arg1));
         }

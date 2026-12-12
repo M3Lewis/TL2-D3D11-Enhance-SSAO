@@ -136,6 +136,7 @@ std::atomic<bool> g_shaders_ready{false};
 std::atomic<uint64_t> g_hook_calls{0};
 std::atomic<uint64_t> g_explicit_binds{0};
 std::atomic<uint64_t> g_fallback_skips{0};
+std::atomic<void*> g_verified_rs_vtbl{nullptr};
 
 bool EqualsIgnoreCaseAscii(const wchar_t* wide, size_t wchar_len, const wchar_t* target) {
     const size_t target_len = std::wcslen(target);
@@ -346,15 +347,19 @@ void __fastcall OnPostInitRenderStates(void* cegui_renderer) {
     }
 
     // Verify RenderSystem belongs to RenderSystem_Direct3D11.dll before poking D3D11 offsets.
+    // Cache the verified vtable pointer to avoid taking the Windows loader lock via GetModuleHandleExW every UI call.
     void** vtbl = *reinterpret_cast<void***>(rs);
-    HMODULE vtbl_mod = nullptr;
-    if (!::GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(vtbl),
-            &vtbl_mod) ||
-        vtbl_mod != g_d3d11_mod) {
-        g_fallback_skips.fetch_add(1, std::memory_order_relaxed);
-        return;
+    if (vtbl != g_verified_rs_vtbl.load(std::memory_order_acquire)) {
+        HMODULE vtbl_mod = nullptr;
+        if (!::GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(vtbl),
+                &vtbl_mod) ||
+            vtbl_mod != g_d3d11_mod) {
+            g_fallback_skips.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        g_verified_rs_vtbl.store(vtbl, std::memory_order_release);
     }
 
     if (!EnsureSimpleUiProgramsReady()) {
@@ -488,6 +493,7 @@ void RemoveCeguiExplicitShaderHook() {
         std::lock_guard<std::mutex> lock(g_shader_mutex);
         ResetCachedShadersUnsafe();
     }
+    g_verified_rs_vtbl.store(nullptr, std::memory_order_release);
 
     if (g_tail_stub) {
         ::VirtualFree(g_tail_stub, 0, MEM_RELEASE);

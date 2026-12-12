@@ -8,6 +8,7 @@ using LogFn = void (*)(const char* fmt, ...);
 
 struct DxbcCacheStats {
     uint64_t hits = 0;
+    uint64_t ram_hits = 0;
     uint64_t misses = 0;
     uint64_t bypassed = 0;
     uint64_t write_errors = 0;

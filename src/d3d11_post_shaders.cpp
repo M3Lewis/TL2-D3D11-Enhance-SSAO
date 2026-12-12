@@ -708,7 +708,9 @@ float4 PS_WetFloorSsr(VsOut input) : SV_Target0
 
     float distFade = saturate((gProjZAndFade.z - dC) * gProjZAndFade.w);
     float wetMask = saturate(effectiveWaterMask) * horizMask * flatMask * distFade * nonEmissiveMask;
-    if (wetMask <= 0.025f)
+    // Rain-only ground skips barely-wet fringe pixels early to trim unnecessary raymarch coverage
+    float minWetCut = isWaterMesh ? 0.025f : 0.075f;
+    if (wetMask <= minWetCut)
     {
         return float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
@@ -762,10 +764,27 @@ float4 PS_WetFloorSsr(VsOut input) : SV_Target0
     float hitT = 0.0f;
     float hitDiff = 0.0f;
 
-    [loop]
-    for (int i = 0; i < 32; ++i)
+    // Distance-LOD step schedule + refinement budget cap:
+    // Near water keeps full 32 steps for crisp close-up reflections; mid/far distances & rain ground scale steps down cleanly.
+    int maxSteps = 32;
+    float stepGrow = 0.14f;
+    if (isWaterMesh)
     {
-        float stepDist = baseStep * (1.0f + float(i) * 0.14f);
+        if (dC >= 32.0f) { maxSteps = 18; stepGrow = 0.26f; }
+        else if (dC >= 20.0f) { maxSteps = 26; stepGrow = 0.18f; }
+    }
+    else
+    {
+        if (dC >= 30.0f) { maxSteps = 12; stepGrow = 0.34f; }
+        else if (dC >= 18.0f) { maxSteps = 18; stepGrow = 0.24f; }
+        else { maxSteps = 24; stepGrow = 0.18f; }
+    }
+    int refineBudget = 2;
+
+    [loop]
+    for (int i = 0; i < maxSteps; ++i)
+    {
+        float stepDist = baseStep * (1.0f + float(i) * stepGrow);
         float3 sampleVS = rayOrigin + R * t;
         if (sampleVS.z >= -0.25f)
         {
@@ -787,38 +806,42 @@ float4 PS_WetFloorSsr(VsOut input) : SV_Target0
             float thickLimit = clamp(0.28f + stepDist * 1.4f, 0.35f, 0.90f);
             if (diff > 0.03f && diff < thickLimit)
             {
-                float lo = prevT;
-                float hi = t;
                 float2 bestVpUv = vpUv;
                 float bestT = t;
                 float bestDiff = diff;
-                [unroll]
-                for (int rStep = 0; rStep < 5; ++rStep)
+                if (refineBudget > 0)
                 {
-                    float midT = 0.5f * (lo + hi);
-                    float3 midVS = rayOrigin + R * midT;
-                    float2 midVpUv = ProjectViewToVpUv(midVS);
-                    int2 mpix = clamp(int2(gVpRect.xy + midVpUv * gVpRect.zw), gVpClamp.xy, gVpClamp.zw);
-                    float mRaw = LoadRawDepth(mpix);
-                    if (mRaw < 0.99995f)
+                    --refineBudget;
+                    float lo = prevT;
+                    float hi = t;
+                    [unroll]
+                    for (int rStep = 0; rStep < 5; ++rStep)
                     {
-                        float mSceneD = RawToLinearDist(mRaw);
-                        float midDiff = (-midVS.z) - mSceneD;
-                        if (midDiff > 0.01f && midDiff < thickLimit)
+                        float midT = 0.5f * (lo + hi);
+                        float3 midVS = rayOrigin + R * midT;
+                        float2 midVpUv = ProjectViewToVpUv(midVS);
+                        int2 mpix = clamp(int2(gVpRect.xy + midVpUv * gVpRect.zw), gVpClamp.xy, gVpClamp.zw);
+                        float mRaw = LoadRawDepth(mpix);
+                        if (mRaw < 0.99995f)
                         {
-                            hi = midT;
-                            bestVpUv = midVpUv;
-                            bestT = midT;
-                            bestDiff = midDiff;
+                            float mSceneD = RawToLinearDist(mRaw);
+                            float midDiff = (-midVS.z) - mSceneD;
+                            if (midDiff > 0.01f && midDiff < thickLimit)
+                            {
+                                hi = midT;
+                                bestVpUv = midVpUv;
+                                bestT = midT;
+                                bestDiff = midDiff;
+                            }
+                            else
+                            {
+                                lo = midT;
+                            }
                         }
                         else
                         {
                             lo = midT;
                         }
-                    }
-                    else
-                    {
-                        lo = midT;
                     }
                 }
 

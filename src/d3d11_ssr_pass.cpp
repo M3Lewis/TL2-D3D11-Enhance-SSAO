@@ -104,8 +104,12 @@ bool ExecutePostWorldPass(const PostWorldRequest& req, PostLogFn logger) {
     bool did_any = false;
 
     // Item 5: Post-water SSR using depth snapshot from Ended86 and post-translucent color buffer (queues 0..94).
+    // Fast-skip color copy + dual-pass SSR completely on dry frames with no water meshes (zero GPU cost).
+    const bool need_ssr_work = !req.is_menu && req.ssr_enabled &&
+                               (req.water_hint || req.rain_strength > 0.02f) &&
+                               (req.ssr_strength_scale > 0.005f);
     const DepthVariantShaders* ds = g_st.post_world_msaa ? &g_st.shaders_msaa : &g_st.shaders_single;
-    if (!req.is_menu && req.ssr_enabled && g_st.post_world_depth_valid && g_st.depth_copy_srv &&
+    if (need_ssr_work && g_st.post_world_depth_valid && g_st.depth_copy_srv &&
         ds->ps_ssr && ds->ps_ssr_resolve && g_st.cb_params && g_st.blend_toast_alpha &&
         EnsureSsrTarget(dev, rt_desc.Width, rt_desc.Height) &&
         EnsureWaterDepthTarget(dev, rt_desc.Width, rt_desc.Height, rt_desc.SampleDesc.Count, rt_desc.SampleDesc.Quality) &&
@@ -129,7 +133,7 @@ bool ExecutePostWorldPass(const PostWorldRequest& req, PostLogFn logger) {
         req.ctx->PSSetConstantBuffers(0, 1, &g_st.cb_params);
         req.ctx->RSSetViewports(1, &ao_vp);
 
-        // Pass 1: Raymarch SSR to offscreen target (ssr_rt_rtv) with overwrite blend
+        // Pass 1: Full-res SSR raymarch (distance-LOD steps + refinement cap) to ssr_rt_rtv
         const float clear_zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         req.ctx->ClearRenderTargetView(g_st.ssr_rt_rtv, clear_zero);
         req.ctx->OMSetRenderTargets(1, &g_st.ssr_rt_rtv, nullptr);
@@ -141,7 +145,7 @@ bool ExecutePostWorldPass(const PostWorldRequest& req, PostLogFn logger) {
         ID3D11ShaderResourceView* null_srvs3[3] = {nullptr, nullptr, nullptr};
         req.ctx->PSSetShaderResources(0, 3, null_srvs3);
 
-        // Pass 2: 3x3 Bilateral Spatial Resolve & Composite to target_rtv
+        // Pass 2: Full-res 3x3 Bilateral Spatial Resolve & Composite to target_rtv
         // Unbind ssr_rt_rtv by setting target_rtv FIRST to avoid D3D11 hazard
         req.ctx->OMSetRenderTargets(1, &target_rtv, nullptr);
         req.ctx->OMSetBlendState(g_st.blend_toast_alpha, nullptr, 0xFFFFFFFFU);

@@ -36,9 +36,10 @@
    - Projective 2nd-order depth dual-source outline ink (`Fine Ink`, `Hand-Drawn`, `Comic Bold`) with 4 true-color ink tints and zero UI/particle bleed.
    - Zero-fetch 3D geometric curvature dry-brush bevel highlights, energy-preserving Specular AA, and dual-source concave crevice darkening.
 8. **In-Game F8 Real-Time Configuration Panel ([F8] 游戏内实时控制台)**:
-   - Press **`[F8]`** in-game anytime to open the compact `600 × 632` 2-tab interactive control panel.
+   - Press **`[F8]`** in-game anytime to open the compact `600 × 632` 3-tab interactive control panel.
    - **Tab 1 (`Presets & Core`)**: Built-in presets (`Full HD+` / `Dark Dungeon` / `Vanilla`) + **10 custom preset slots** (one-click load, `[Save]`, and `[×]` single-slot clear) right at the top, followed by 9 core render toggles with `0%–200%` sliders.
    - **Tab 2 (`Style · Ink · Weather`)**: Style Filter, 3D LUT, SMAA 1x, Stylized Ink, 3D Curvature Edge, Rain Wetness, and 24h Time-of-Day control.
+   - **Tab 3 (`Engine · Perf`)**: Manages hidden `local_settings.txt` performance tuning with 3 quick presets (`Vanilla` / `Balanced (Rec.)` / `Max FPS`), **4 live zero-restart controls** (`PARTICLE_EMIT_PCT`, `MAX_PARTICLES`, `PARTICLEFPS`, `DESTROY DEAD CORPSE`), restart-required `SHADOWRESOLUTION` / `ALLOW HWSKINNING` / `MAX_FPS`, lossless UTF-16LE/BOM editing, one-time `.routeb_orig.bak` backup/restore, dual exit-guard protection, and an interactive hover help card.
    - Instant trilingual `[中]` / `[EN]` / `[RU]` UI toggle (auto-detects Chinese, Russian, or English OS language).
 9. **Color Grading & 3D LUT (电影级色彩分级)**:
    - Built-in `Hob Vibrant` (high-saturation magical fantasy) and `Dark Film` (cinematic low-saturation).
@@ -86,7 +87,9 @@ tl2_d3d11_route_b/
 │   ├── d3d11_overlay_pass.h/.cpp      # Toast OSD overlay, config panel UI, & soft particle depth snapshot
 │   ├── game_time_weather.h/.cpp       # SEH game memory level time scanner & dynamic rain weather controller
 │   ├── render_hook_manager.h/.cpp     # OgreMain swapBuffers / _renderScene hooks & pass orchestrator
-│   ├── config_panel.cpp               # In-game [F8] interactive configuration UI & preset manager
+│   ├── config_panel.cpp               # In-game [F8] 3-tab interactive UI, presets & engine perf controls
+│   ├── engine_perf_settings.h/.cpp    # Lossless UTF-16LE local_settings.txt editor, backup & exit guard
+│   ├── live_perf_probe.h/.cpp         # Dynamic zero-RVA CSettings & ParticleMgr live hot-apply probes
 │   ├── phase3_scene_pipeline.cpp      # Scene rendering interceptor & material override
 │   ├── fixed_func_manual_uniforms.cpp # Uniform buffer binder
 │   ├── hlsl_cbuffer_fastpath.cpp      # Fast-path constant buffer updater

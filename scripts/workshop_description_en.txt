@@ -16,8 +16,8 @@ Run [b][u]TL2_DX11_Enhance_SSAO_Setup.exe[/u][/b] to [b]verify, install, update,
 [*][b]PE Safety Guard:[/b] Automatically validates [u]OgreMain.dll[/u], [u]RenderSystem_Direct3D11.dll[/u], and [u]OgreGUIRenderer.dll[/u] and blocks incompatible legacy 32-bit D3D9 clients.
 [/list]
 
-[h2]1. In-Game [F8] Real-Time Graphics Panel[/h2]
-Press [b]F8[/b] anytime in-game to toggle the compact 2-tab floating control panel ([b]F8[/b] or [b]ESC[/b] to close). Every change takes effect on the [b]very next frame[/b] and saves automatically to [u]<GameDir>\TL2_RouteB_Config.ini[/u].
+[h2]1. In-Game [F8] Real-Time Graphics & Perf Panel[/h2]
+Press [b]F8[/b] anytime in-game to toggle the compact 3-tab floating control panel ([b]F8[/b] or [b]ESC[/b] to close). Graphics changes take effect on the [b]very next frame[/b] and save automatically to [u]<GameDir>\TL2_RouteB_Config.ini[/u].
 [list]
 [*][b]Instant Trilingual UI:[/b] Switch between [b]English[/b], [b]Simplified Chinese[/b], and [b]Russian[/b] ([b][中][/b] / [b][EN][/b] / [b][RU][/b]) right from the title bar (auto-detects your Windows UI language on first launch).
 [*][b]Intuitive Slider Controls:[/b] Drag, scroll mouse wheel ([b]±5%[/b], or [b]Shift + Wheel ±10%[/b]), or right-click any slider to reset to default.
@@ -47,6 +47,14 @@ Press [b]F8[/b] anytime in-game to toggle the compact 2-tab floating control pan
 [*][b]Stylized Silhouette Ink:[/b] [i]Off[/i] / [i]Fine Ink[/i] / [i]Hand-Drawn[/i] / [i]Comic Bold[/i] + 4 true-color ink tints ([i]Adaptive[/i], [i]Warm Sepia[/i], [i]Cool Indigo[/i], [i]Charcoal[/i]) + Outline Strength & Stroke Weight sliders (zero UI or particle bleed).
 [*][b]3D Curvature Edge:[/b] Geometric bevel dry-brush highlight + energy-preserving Specular AA + Concave Crevice Darkening for armor seams and stonework.
 [*][b]Weather & Time of Day:[/b] Rain & Wet Ground reflections toggle/slider, plus continuous 24h Time-of-Day slider and quick presets ([i]Auto[/i], [i]Dawn 06[/i], [i]Noon 12[/i], [i]Dusk 18[/i], [i]Night 24[/i]).
+[/list]
+
+[h3]Tab 3 — Engine · Perf[/h3]
+[list]
+[*][b]3 Quick Performance Presets:[/b] [i]Vanilla[/i] / [i]Balanced (Rec.)[/i] / [i]Max FPS[/i], paired with a plain-language hover help card at the bottom.
+[*][b]4 Live Zero-Restart Controls:[/b] Particle Density (10%–100%), Max Particles (1500/3000/5000/10000), Particle Rate (30/60/100 Hz), and Auto Cleanup Corpses (destroys corpses after the vanilla decay timer). Zero hard-coded RVAs/offsets; falls back per key to restart mode on future engine updates.
+[*][b]Safe Restart & Legacy Tags:[/b] Shadow Size (512/1024), GPU Hardware Skinning, and Max FPS Cap (Keep/60/120/144/240) remain safe [i][Rst][/i] options; [u]ANIMATION_FPS[/u] (unused in v1.27 x64) is honestly labeled [i][Legacy][/i].
+[*][b]Lossless Safety & Exit Guard:[/b] Preserves UTF-16LE/BOM and all unrelated keys in [u]local_settings.txt[/u], creates a one-time [u].routeb_orig.bak[/u] backup for 1-click restore, and prevents Torchlight2.exe from overwriting saved settings on exit.
 [/list]
 
 [h2]2. Package Contents & 100% Lossless Uninstall[/h2]

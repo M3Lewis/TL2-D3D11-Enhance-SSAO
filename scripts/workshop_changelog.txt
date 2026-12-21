@@ -1,20 +1,41 @@
-==================== 中文更新说明 (2026-11-29) ====================
+==================== 中文更新说明 (2026-12-21) ====================
 
-【新增：插件 UI 与安装器俄语（RU）本地化】
-- 游戏内 [F8] 画质配置面板新增完整俄语界面：标题栏提供 [中] / [EN] / [RU] 一键切换，首次启动按 Windows 系统语言自动识别俄语，配置写入 TL2_RouteB_Config.ini（Language=ru）持久保存。
-- 独立安装器（TL2_DX11_Enhance_SSAO_Setup.exe）GUI 与 CLI 同步支持俄语（顶部 [RU] 按钮 + --lang=ru 参数），全量覆盖界面标签、运行日志与提示弹窗。
-- 优化 F8 面板 GDI 字体选择与 Win7 兼容回退：英/俄模式优先使用 Segoe UI → Tahoma → Arial，中文模式使用 Microsoft YaHei UI → Microsoft YaHei → SimSun，并为 [中] 按钮保留独立 CJK 字体；微调滑块读数与按钮宽度防止长俄语文案截断。
+【新增：F8 第 3 页「3. 引擎 · 流畅优化」及 4 项免重启实时调节】
+- 游戏内 [F8] 面板扩展为三页布局，新增第 3 页「3. 引擎 · 流畅优化」，直接管理隐藏在 local_settings.txt 中的核心流畅度参数。
+- 4 项参数支持免重启实时热生效（零硬编码 RVA/偏移，遇大更新自动按项降级为重启模式）：
+  • 粒子数量比例 (PARTICLE_EMIT_PCT)：10%–100% 滑块即时调节，直连引擎底层发射率接口；
+  • 同屏粒子上限 (MAX_PARTICLES)：1500 / 3000 / 5000 / 10000 实时动态扩缩；
+  • 粒子模拟帧率 (PARTICLEFPS)：30 / 60 / 100 Hz 实时切换；
+  • 自动清理怪物尸体 (DESTROY DEAD CORPSE)：实时写入 CSettings（怪物死亡后按原版停留计时自动销毁，减轻长刷掉帧）。
+- 坦诚标注兼容状态：经全代码段核验，1.27 正式版已不再读取 ANIMATION_FPS，界面诚实标为 [兼容]；动态阴影精度 (SHADOWRESOLUTION)、GPU 硬件骨骼蒙皮 (ALLOW HWSKINNING) 与主画面帧率上限 (MAX_FPS) 保持为安全的 [重启] 生效项。
+- 新增 3 档一键流畅预设（原版默认 / 百怪均衡 (推荐) / 团战极速）与底部悬停大白话说明卡片，鼠标移到对应选项即显示通俗解释。
+- 无损配置读写与三重保护：严格保留 local_settings.txt 的 UTF-16LE/BOM 编码与其他无关设置；首次保存自动创建 .routeb_orig.bak 原版备份支持一键还原；内置退出防覆盖双保险（dllStopPlugin + atexit），防止游戏关闭时写回旧值。
+- 持续保障 Windows 7 SP1 / 10 / 11 兼容与中/英/俄三语完整本地化。
 
-==================== English Change Notes (2026-11-29) ====================
+==================== English Change Notes (2026-12-21) ====================
 
-[New: Russian (RU) Localization for F8 Panel & Standalone Installer]
-- Added full Russian UI support to the in-game [F8] panel: instant [中] / [EN] / [RU] switcher in the title bar, automatic Russian Windows language detection on first launch, and persistent Language=ru storage in TL2_RouteB_Config.ini.
-- Added full Russian support to the standalone installer (TL2_DX11_Enhance_SSAO_Setup.exe) GUI ([RU] button) and CLI (--lang=ru), covering all labels, logs, and dialogs.
-- Improved F8 panel GDI font fallback for Windows 7/10/11 (Segoe UI -> Tahoma -> Arial for Latin/Cyrillic; YaHei/SimSun chain for Chinese with a dedicated CJK font for the [中] button) and refined slider readout & button widths so Russian labels render cleanly without clipping.
+[New: F8 Tab 3 "Engine · Perf" with 4 Live Zero-Restart Controls]
+- Expanded the in-game [F8] panel to 3 tabs, adding "3. Engine · Perf" to manage hidden engine performance settings in local_settings.txt.
+- 4 settings now apply live without restarting the game (zero hard-coded RVAs/struct offsets; gracefully falls back to restart mode per key on future engine updates):
+  • Particle Density (PARTICLE_EMIT_PCT): 10%–100% slider linked directly to SetGlobalParticleEmitScale;
+  • Max Particles (MAX_PARTICLES): 1500 / 3000 / 5000 / 10000 dynamically resized on the live ParticleMgr;
+  • Particle Rate (PARTICLEFPS): 30 / 60 / 100 Hz via SetGlobalParticleFPS;
+  • Auto Cleanup Corpses (DESTROY DEAD CORPSE): written live to CSettings (corpses clean up automatically after the vanilla decay timer to reduce late-map lag).
+- Honest compatibility labeling: ANIMATION_FPS has 0 reads in v1.27 x64 .text and is labeled [Legacy]; Shadow Size (SHADOWRESOLUTION), GPU Hardware Skinning (ALLOW HWSKINNING), and Max FPS Cap (MAX_FPS) remain safe [Rst] restart-required options.
+- Added 3 quick presets (Vanilla / Balanced (Rec.) / Max FPS) and an interactive plain-language hover help card at the bottom of the tab.
+- Lossless config safety: preserves UTF-16LE/BOM encoding and all unrelated keys in local_settings.txt; creates a one-time .routeb_orig.bak backup for 1-click restore; adds a dual exit guard (dllStopPlugin + atexit) so Torchlight2.exe cannot overwrite your saved tuning on quit.
+- Full Windows 7 SP1 / 10 / 11 compatibility and complete ZH/EN/RU trilingual UI maintained.
 
-==================== Список изменений на русском (2026-11-29) ====================
+==================== Список изменений на русском (2026-12-21) ====================
 
-[Новое: полная русская локализация панели F8 и установщика]
-- Внутриигровая панель настроек [F8] теперь полностью переведена на русский язык: в заголовке добавлена кнопка [RU] (переключение [中] / [EN] / [RU]), при первом запуске язык автоматически определяется по системе Windows, выбор сохраняется в TL2_RouteB_Config.ini (Language=ru).
-- Автономный установщик TL2_DX11_Enhance_SSAO_Setup.exe также получил полную поддержку русского языка в графическом интерфейсе (кнопка [RU]) и командной строке (--lang=ru).
-- Улучшен подбор шрифтов GDI для Windows 7/10/11 (Segoe UI -> Tahoma -> Arial для кириллицы и латиницы) и скорректированы отступы элементов интерфейса для аккуратного отображения русских подписей без обрезки.
+[Новое: 3-я вкладка «3. Движок и FPS» в панели F8 и 4 Live-настройки без перезапуска]
+- Внутриигровая панель [F8] расширена до 3 вкладок: добавлена вкладка «3. Движок и FPS» для удобного управления скрытыми параметрами производительности из local_settings.txt.
+- 4 параметра применяются мгновенно без перезапуска игры (без жёстко заданных RVA/смещений; при будущих обновлениях игры автоматически переходят в режим перезапуска по отдельности):
+  • Плотность частиц (PARTICLE_EMIT_PCT): ползунок 10%–100%, прямое управление SetGlobalParticleEmitScale;
+  • Лимит частиц (MAX_PARTICLES): 1500 / 3000 / 5000 / 10000 с динамическим изменением в реальном времени;
+  • Частота частиц (PARTICLEFPS): 30 / 60 / 100 Гц через SetGlobalParticleFPS;
+  • Авто-очистка трупов (DESTROY DEAD CORPSE): живая запись в CSettings (трупы удаляются после стандартного таймера, снижая просадки FPS в долгих забегах).
+- Честная маркировка совместимости: ANIMATION_FPS больше не читается в версии 1.27 x64 и помечен как [Совм.]; тени (SHADOWRESOLUTION), GPU-скиннинг (ALLOW HWSKINNING) и лимит FPS (MAX_FPS) безопасно применяются после перезапуска ([Рест.]).
+- Добавлены 3 быстрых пресета (Оригинал / Баланс (Рек.) / Макс. FPS) и интерактивная карточка с понятным описанием при наведении курсора.
+- Безопасная работа с local_settings.txt: сохранение кодировки UTF-16LE/BOM и всех прочих параметров; автоматическая резервная копия .routeb_orig.bak при первом сохранении и восстановление в 1 клик; двойная защита от перезаписи при выходе из игры (dllStopPlugin + atexit).
+- Сохранена полная совместимость с Windows 7 SP1 / 10 / 11 и перевод интерфейса на русский, английский и китайский языки.

@@ -16,6 +16,8 @@ $SrcFiles = @(
     (Join-Path $RootDir "src\d3d11_smaa_pass.cpp"),
     (Join-Path $RootDir "src\d3d11_overlay_pass.cpp"),
     (Join-Path $RootDir "src\game_time_weather.cpp"),
+    (Join-Path $RootDir "src\engine_perf_settings.cpp"),
+    (Join-Path $RootDir "src\live_perf_probe.cpp"),
     (Join-Path $RootDir "src\render_hook_manager.cpp"),
     (Join-Path $RootDir "src\config_panel.cpp"),
     (Join-Path $RootDir "src\plugin_main.cpp")

@@ -10,11 +10,13 @@
 #include "cegui_explicit_shader.h"
 #include "config_panel.h"
 #include "dxbc_cache.h"
+#include "engine_perf_settings.h"
 #include "fixed_func_manual_uniforms.h"
 #include "frame_profiler.h"
 #include "game_time_weather.h"
 #include "hlsl_cbuffer_fastpath.h"
 #include "hook_utils.h"
+#include "live_perf_probe.h"
 #include "phase3_scene_pipeline.h"
 #include "render_hook_manager.h"
 
@@ -408,6 +410,7 @@ void CleanupHooksAndResources() {
         LogAllStats();
     }
     routeb::SetPhase3PassObserver(nullptr);
+    routeb::ShutdownLiveEngineSettings();
     routeb::RemoveRouteCAoPipeline();
     routeb::RemovePhase3ScenePipeline();
     routeb::RemoveCeguiExplicitShaderHook();
@@ -520,6 +523,7 @@ extern "C" __declspec(dllexport) void dllStartPlugin() {
         if (rc_ok) {
             routeb::SetPhase3PassObserver(&routeb::OnRouteCScenePassObserved);
         }
+        routeb::RunLivePerfReadOnlyProbeIfEnabled(ogre_base, &LogLine);
         g_phase1_installed = dxbc_ok && fp_ok;
         LogLine("[RouteB][Phase1+2+3] Active status: dxbc_cache=%s fastpaths=%s cegui_shader=%s scene_p3=%s route_c=%s mem_guard=%s",
                 dxbc_ok ? "ON" : "OFF",
@@ -537,6 +541,9 @@ extern "C" __declspec(dllexport) void dllStopPlugin() {
     g_detour_root_dtor.Remove();
     g_orig_root_dtor = nullptr;
     CleanupHooksAndResources();
+    if (routeb::ReapplyPendingEnginePerfSettingsIfNeeded()) {
+        LogLine("[RouteB][EnginePerf] Re-applied pending local_settings.txt changes during shutdown.");
+    }
     RemoveCrashLogger();
 
     LogLine("[RouteB][Phase1] dllStopPlugin() cleaned up.");
@@ -735,6 +742,217 @@ extern "C" __declspec(dllexport) int RouteB_RunConfigPanelSelfTest() {
     routeb::SetConfigPanelOpen(false);
     if (routeb::IsConfigPanelOpen()) {
         return 10;
+    }
+
+    // --- EnginePerfSettings (Tab 3 local_settings.txt) isolated end-to-end tests ---
+    {
+        auto write_raw_file = [](const std::wstring& path, const void* data, size_t len) -> bool {
+            HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                                     CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return false;
+            DWORD written = 0;
+            const BOOL ok = ::WriteFile(h, data, static_cast<DWORD>(len), &written, nullptr);
+            ::CloseHandle(h);
+            return ok != FALSE && written == len;
+        };
+        auto read_raw_file = [](const std::wstring& path, std::string* out) -> bool {
+            HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return false;
+            LARGE_INTEGER sz{};
+            if (!::GetFileSizeEx(h, &sz) || sz.QuadPart < 0 || sz.QuadPart > 1024 * 1024) {
+                ::CloseHandle(h);
+                return false;
+            }
+            out->resize(static_cast<size_t>(sz.QuadPart));
+            DWORD got = 0;
+            const BOOL ok = ::ReadFile(h, out->data(), static_cast<DWORD>(sz.QuadPart), &got, nullptr);
+            ::CloseHandle(h);
+            return ok != FALSE && got == static_cast<DWORD>(sz.QuadPart);
+        };
+
+        wchar_t perf_dir[MAX_PATH] = {};
+        swprintf_s(perf_dir, L"%ls\\tl2_routeb_perf_test_%lu", temp_dir, ::GetCurrentProcessId());
+        ::CreateDirectoryW(perf_dir, nullptr);
+        const std::wstring save_root = std::wstring(perf_dir) + L"\\save";
+        const std::wstring save_acct = save_root + L"\\76561198000000001";
+        ::CreateDirectoryW(save_root.c_str(), nullptr);
+        ::CreateDirectoryW(save_acct.c_str(), nullptr);
+
+        const std::wstring local_txt = std::wstring(perf_dir) + L"\\local_settings.txt";
+        const std::wstring root_settings_txt = std::wstring(perf_dir) + L"\\settings.txt";
+        const std::wstring acct_settings_txt = save_acct + L"\\settings.txt";
+        const std::wstring utf16_txt = std::wstring(perf_dir) + L"\\local_utf16.txt";
+
+        auto cleanup_perf_temp = [&]() {
+            routeb::ClearPendingEnginePerfExitGuard();
+            ::DeleteFileW(local_txt.c_str());
+            ::DeleteFileW(routeb::GetEngineSettingsBackupPath(local_txt).c_str());
+            ::DeleteFileW(root_settings_txt.c_str());
+            ::DeleteFileW(acct_settings_txt.c_str());
+            ::DeleteFileW(utf16_txt.c_str());
+            ::DeleteFileW(routeb::GetEngineSettingsBackupPath(utf16_txt).c_str());
+            ::RemoveDirectoryW(save_acct.c_str());
+            ::RemoveDirectoryW(save_root.c_str());
+            ::RemoveDirectoryW(perf_dir);
+        };
+
+        // 1. Preset & sanitize invariance
+        for (int p = 0; p < 3; ++p) {
+            const routeb::EnginePerfSettings preset = routeb::MakeEnginePerfPreset(p);
+            if (!(preset == routeb::SanitizeEnginePerfSettings(preset))) {
+                cleanup_perf_temp();
+                return 30 + p;
+            }
+        }
+
+        // 2. UTF-8/ASCII load, patch, preserve unrelated keys + Keep MAX_FPS, sibling update, backup & restore
+        const char kOrigLocal[] =
+            "FULLSCREEN :1\r\n"
+            "RES_WIDTH :1920\r\n"
+            "ALLOW HWSKINNING :0\r\n"
+            "SHADOWRESOLUTION :1024\r\n"
+            "MAX_FPS :165\r\n"
+            "MAX_RENDER_FPS :165\r\n"
+            "PARTICLEFPS :100.000000\r\n"
+            "MAX_PARTICLES :10000\r\n"
+            "DESTROY DEAD CORPSE :0\r\n";
+        const char kOrigSibling[] =
+            "CONSOLE :1\r\n"
+            "DESTROY DEAD CORPSE :0\r\n";
+        if (!write_raw_file(local_txt, kOrigLocal, sizeof(kOrigLocal) - 1) ||
+            !write_raw_file(acct_settings_txt, kOrigSibling, sizeof(kOrigSibling) - 1)) {
+            cleanup_perf_temp();
+            return 33;
+        }
+
+        routeb::EnginePerfSettings loaded{};
+        const routeb::EnginePerfLoadResult load_res = routeb::LoadEnginePerfSettings(&loaded, local_txt.c_str());
+        if (!load_res.file_found || !load_res.loaded_ok ||
+            loaded.allow_hw_skinning || loaded.max_particles != 10000 ||
+            loaded.particle_fps != 100 || loaded.destroy_dead_corpse || loaded.max_fps != 0) {
+            cleanup_perf_temp();
+            return 34;
+        }
+
+        // Save Max FPS preset (max_fps=0 Keep must preserve MAX_FPS :165 untouched!)
+        const routeb::EnginePerfSettings max_fps_preset = routeb::MakeEnginePerfPreset(2);
+        const routeb::EnginePerfSaveResult save_res =
+            routeb::SaveEnginePerfSettings(max_fps_preset, local_txt.c_str(), false);
+        if (!save_res.ok || !save_res.created_backup || save_res.updated_files != 2) {
+            cleanup_perf_temp();
+            return 35;
+        }
+
+        std::string patched_local;
+        std::string patched_sibling;
+        if (!read_raw_file(local_txt, &patched_local) || !read_raw_file(acct_settings_txt, &patched_sibling)) {
+            cleanup_perf_temp();
+            return 36;
+        }
+        if (patched_local.find("FULLSCREEN :1") == std::string::npos ||
+            patched_local.find("RES_WIDTH :1920") == std::string::npos ||
+            patched_local.find("MAX_FPS :165") == std::string::npos ||
+            patched_local.find("MAX_RENDER_FPS :165") == std::string::npos ||
+            patched_local.find("ALLOW HWSKINNING :1") == std::string::npos ||
+            patched_local.find("SHADOWRESOLUTION :512") == std::string::npos ||
+            patched_local.find("PARTICLEFPS :30.000000") == std::string::npos ||
+            patched_local.find("ANIMATION_FPS :30.000000") == std::string::npos ||
+            patched_local.find("MAX_PARTICLES :1500") == std::string::npos ||
+            patched_local.find("PARTICLE_EMIT_PCT :35.000000") == std::string::npos ||
+            patched_local.find("DESTROY DEAD CORPSE :1") == std::string::npos) {
+            cleanup_perf_temp();
+            return 37;
+        }
+        // Sibling settings.txt must update existing key DESTROY DEAD CORPSE without injecting absent keys.
+        if (patched_sibling.find("CONSOLE :1") == std::string::npos ||
+            patched_sibling.find("DESTROY DEAD CORPSE :1") == std::string::npos ||
+            patched_sibling.find("PARTICLE_EMIT_PCT") != std::string::npos) {
+            cleanup_perf_temp();
+            return 38;
+        }
+
+        // 3. Simulate game exit overwriting local_settings.txt with stale values; exit guard must re-apply.
+        const routeb::EnginePerfSettings balanced = routeb::MakeEnginePerfPreset(1);
+        const routeb::EnginePerfSaveResult armed_save =
+            routeb::SaveEnginePerfSettings(balanced, local_txt.c_str(), true);
+        if (!armed_save.ok || armed_save.created_backup) {  // backup must NOT be overwritten on 2nd save
+            cleanup_perf_temp();
+            return 39;
+        }
+        if (!write_raw_file(local_txt, kOrigLocal, sizeof(kOrigLocal) - 1)) {
+            cleanup_perf_temp();
+            return 40;
+        }
+        if (!routeb::ReapplyPendingEnginePerfSettingsIfNeeded()) {
+            cleanup_perf_temp();
+            return 41;
+        }
+        routeb::EnginePerfSettings after_guard{};
+        const routeb::EnginePerfLoadResult guard_load =
+            routeb::LoadEnginePerfSettings(&after_guard, local_txt.c_str());
+        if (!guard_load.loaded_ok || !(after_guard == balanced)) {
+            cleanup_perf_temp();
+            return 42;
+        }
+
+        // 4. Restore backup must recover original bytes exactly and disarm exit guard.
+        if (!routeb::RestoreEnginePerfBackup(nullptr, local_txt.c_str())) {
+            cleanup_perf_temp();
+            return 43;
+        }
+        std::string restored_local;
+        if (!read_raw_file(local_txt, &restored_local) ||
+            restored_local != std::string(kOrigLocal, sizeof(kOrigLocal) - 1) ||
+            routeb::ReapplyPendingEnginePerfSettingsIfNeeded()) {
+            cleanup_perf_temp();
+            return 44;
+        }
+
+        // 5. UTF-16LE BOM encoding round-trip preservation
+        const std::wstring utf16_src =
+            L"FULLSCREEN :1\r\nMAX_PARTICLES :10000\r\nPARTICLE_EMIT_PCT :100.000000\r\n";
+        std::string utf16_bytes;
+        utf16_bytes.push_back(static_cast<char>(0xFF));
+        utf16_bytes.push_back(static_cast<char>(0xFE));
+        for (wchar_t ch : utf16_src) {
+            const uint16_t u = static_cast<uint16_t>(ch);
+            utf16_bytes.push_back(static_cast<char>(u & 0xFF));
+            utf16_bytes.push_back(static_cast<char>((u >> 8) & 0xFF));
+        }
+        if (!write_raw_file(utf16_txt, utf16_bytes.data(), utf16_bytes.size())) {
+            cleanup_perf_temp();
+            return 45;
+        }
+        routeb::EnginePerfSettings u16_cfg = routeb::MakeEnginePerfPreset(1);
+        u16_cfg.max_fps = 120;
+        const routeb::EnginePerfSaveResult u16_save =
+            routeb::SaveEnginePerfSettings(u16_cfg, utf16_txt.c_str(), false);
+        std::string u16_after_bytes;
+        if (!u16_save.ok || !read_raw_file(utf16_txt, &u16_after_bytes) ||
+            u16_after_bytes.size() < 4 ||
+            static_cast<uint8_t>(u16_after_bytes[0]) != 0xFF ||
+            static_cast<uint8_t>(u16_after_bytes[1]) != 0xFE) {
+            cleanup_perf_temp();
+            return 46;
+        }
+        routeb::EnginePerfSettings u16_reloaded{};
+        const routeb::EnginePerfLoadResult u16_load =
+            routeb::LoadEnginePerfSettings(&u16_reloaded, utf16_txt.c_str());
+        if (!u16_load.loaded_ok || !(u16_reloaded == u16_cfg)) {
+            cleanup_perf_temp();
+            return 47;
+        }
+
+        // 6. Live CSettings resolver must safely report ready=false (no crash) in non-game test process.
+        routeb::ResetLiveEngineSettingsForTest();
+        if (routeb::EnsureLiveEngineSettingsReady(nullptr) ||
+            routeb::ApplyLiveEnginePerfSettings(u16_cfg, nullptr) != 0) {
+            cleanup_perf_temp();
+            return 48;
+        }
+
+        cleanup_perf_temp();
     }
 
     routeb::ResetConfigPanelStateForTest();

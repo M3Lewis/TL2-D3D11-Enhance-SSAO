@@ -1,5 +1,7 @@
 #include "config_panel.h"
 
+#include "engine_perf_settings.h"
+#include "live_perf_probe.h"
 #include "phase3_scene_pipeline.h"
 #include "render_hook_manager.h"
 #include "game_time_weather.h"
@@ -42,6 +44,7 @@ constexpr int kSliderReadoutLeft = 524;
 constexpr int kSliderReadoutRight = 582;
 constexpr int kSliderMaxPct = 200;
 constexpr int kSliderTimeIndex = 100;
+constexpr int kSliderPerfEmitIndex = 101;
 
 enum class HitTargetKind {
     None = 0,
@@ -52,6 +55,7 @@ enum class HitTargetKind {
     LangRu,
     TabLighting,
     TabInkPresets,
+    TabEnginePerf,
     ToggleAllOn,
     ToggleAllOff,
     TogglePhase3,
@@ -139,6 +143,37 @@ enum class HitTargetKind {
     Slider13,
     Slider14,
     Slider15,
+    PerfPresetVanilla,
+    PerfPresetBalanced,
+    PerfPresetMaxFps,
+    PerfSliderEmitPct,
+    PerfMaxParticles1500,
+    PerfMaxParticles3000,
+    PerfMaxParticles5000,
+    PerfMaxParticles10000,
+    PerfParticleFps30,
+    PerfParticleFps60,
+    PerfParticleFps100,
+    PerfAnimFps30,
+    PerfAnimFps60,
+    PerfAnimFps100,
+    PerfShadow512,
+    PerfShadow1024,
+    PerfMaxFpsKeep,
+    PerfMaxFps60,
+    PerfMaxFps120,
+    PerfMaxFps144,
+    PerfMaxFps240,
+    PerfToggleDestroyCorpse,
+    PerfToggleHwSkinning,
+    PerfHelpMaxParticles,
+    PerfHelpParticleFps,
+    PerfHelpAnimFps,
+    PerfHelpShadow,
+    PerfHelpMaxFps,
+    PerfReloadFile,
+    PerfSaveFile,
+    PerfRestoreBackup,
 };
 
 struct HitZone {
@@ -147,7 +182,7 @@ struct HitZone {
     const wchar_t* label_zh = L"";
     const wchar_t* label_en = L"";
     const wchar_t* label_ru = L"";
-    int tab = -1;  // -1=shared chrome, 0=Presets & Core tab, 1=Style, Ink & Weather tab
+    int tab = -1;  // -1=shared chrome, 0=Presets & Core, 1=Style/Ink/Weather, 2=Engine Perf
 };
 
 constexpr const wchar_t* kDefaultStatusZh = L"F8/ESC 关闭 · 滚轮微调 · 右键滑块重置";
@@ -182,7 +217,17 @@ struct PanelRuntimeState {
     std::wstring status_en = kDefaultStatusEn;
     std::wstring status_ru = kDefaultStatusRu;
 
+    bool perf_loaded = false;
+    bool perf_file_found = false;
+    bool perf_has_backup = false;
+    bool perf_dirty = false;
+    bool perf_saved_restart_req = false;
+    std::wstring perf_path;
+    EnginePerfSettings perf_saved{};
+    EnginePerfSettings perf_draft{};
+
     HWND hwnd = nullptr;
+    ConfigPanelLogFn logger = nullptr;
     bool swallow_esc_keyup = false;
     bool swallow_f8_keyup = false;
 
@@ -347,6 +392,198 @@ int HourFromTrackX(int local_x) {
     const float norm = (std::clamp)(static_cast<float>(local_x - kSliderTrackLeft) / span, 0.0f, 1.0f);
     const int hour = static_cast<int>(std::lround(norm * 24.0f));
     return (std::clamp)(hour, 0, 24);
+}
+
+int EmitPctFromTrackX(int local_x) {
+    const float span = static_cast<float>(kSliderTrackRight - kSliderTrackLeft);
+    const float norm = (std::clamp)(static_cast<float>(local_x - kSliderTrackLeft) / span, 0.0f, 1.0f);
+    const float raw = 10.0f + norm * 90.0f;
+    const int step5 = static_cast<int>(std::lround(raw / 5.0f)) * 5;
+    return (std::clamp)(step5, 10, 100);
+}
+
+void EnsurePerfLoadedLocked(bool force_reload = false) {
+    if (g_panel.perf_loaded && !force_reload) {
+        return;
+    }
+    EnginePerfSettings loaded{};
+    const EnginePerfLoadResult res = LoadEnginePerfSettings(&loaded);
+    const bool live_ok = EnsureLiveEngineSettingsReady(g_panel.logger);
+    if (!force_reload && live_ok) {
+        ReadLiveEnginePerfSettings(&loaded);
+    }
+    g_panel.perf_loaded = true;
+    g_panel.perf_file_found = res.file_found;
+    g_panel.perf_has_backup = res.has_backup;
+    g_panel.perf_path = res.resolved_path;
+    g_panel.perf_saved = loaded;
+    g_panel.perf_draft = loaded;
+    g_panel.perf_dirty = false;
+}
+
+int CountLivePerfKeys(const LiveEngineSettingsStatus& st) {
+    return (st.has_particle_emit ? 1 : 0) +
+           (st.has_max_particles ? 1 : 0) +
+           (st.has_particle_fps ? 1 : 0) +
+           (st.has_destroy_corpse ? 1 : 0);
+}
+
+bool PerfHasRestartOnlyDiff(const EnginePerfSettings& a, const EnginePerfSettings& b) {
+    const LiveEngineSettingsStatus st = GetLiveEngineSettingsStatus();
+    return a.shadow_resolution != b.shadow_resolution ||
+           a.allow_hw_skinning != b.allow_hw_skinning ||
+           a.max_fps != b.max_fps ||
+           (!st.has_particle_emit && a.particle_emit_pct != b.particle_emit_pct) ||
+           (!st.has_max_particles && a.max_particles != b.max_particles) ||
+           (!st.has_particle_fps && a.particle_fps != b.particle_fps) ||
+           (!st.has_destroy_corpse && a.destroy_dead_corpse != b.destroy_dead_corpse);
+}
+
+void UpdatePerfDraftLocked(const EnginePerfSettings& next, bool apply_live_now = false) {
+    g_panel.perf_draft = SanitizeEnginePerfSettings(next);
+    g_panel.perf_dirty = (g_panel.perf_draft != g_panel.perf_saved);
+    if (apply_live_now && GetLiveEngineSettingsStatus().ready) {
+        ApplyLiveEnginePerfSettings(g_panel.perf_draft, g_panel.logger);
+    }
+    g_panel.dirty = true;
+}
+
+void GetPerfHelpForHover(HitTargetKind kind, const wchar_t** out_title, const wchar_t** out_body) {
+    switch (kind) {
+        case HitTargetKind::PerfPresetVanilla:
+            *out_title = PickLang(L"预设: 原版默认 (Vanilla)", L"Preset: Vanilla Defaults", L"Пресет: Оригинал");
+            *out_body = PickLang(
+                L"恢复引擎原生高粒子上限 (10000) 与 100Hz 粒子/动画更新，保留怪物尸体，阴影 1024。",
+                L"Restores vanilla high particle cap (10000), 100Hz sim rates, keeps corpses, 1024 shadows.",
+                L"Стандартные настройки: лимит частиц 10000, 100 Гц, трупы остаются, тени 1024.");
+            return;
+        case HitTargetKind::PerfPresetBalanced:
+            *out_title = PickLang(L"预设: 百怪均衡 (推荐)", L"Preset: Balanced (Recommended)", L"Пресет: Баланс (Рек.)");
+            *out_body = PickLang(
+                L"粒子密度 70% + 5000 上限，粒子与动画锁 60Hz，开启自动清尸与 GPU 蒙皮，兼顾观感与团战帧率。",
+                L"70% particle density, 5000 cap, 60Hz particle/anim sim, corpse cleanup & GPU skinning.",
+                L"Плотность частиц 70%, лимит 5000, симуляция 60 Гц, очистка трупов и GPU-скиннинг.");
+            return;
+        case HitTargetKind::PerfPresetMaxFps:
+            *out_title = PickLang(L"预设: 团战极速 (怪海/满特效保帧)", L"Preset: Max FPS (Heavy Combat)", L"Пресет: Макс. FPS (орды)");
+            *out_body = PickLang(
+                L"粒子密度降至 35% + 1500 上限，粒子/动画锁 30Hz，阴影 512 + 自动清尸，最大限度缓解后期卡顿。",
+                L"35% particle density, 1500 cap, 30Hz sim rates, 512 shadows + corpse cleanup for big fights.",
+                L"Частицы 35%, лимит 1500, 30 Гц, тени 512 и очистка трупов для тяжёлых боёв.");
+            return;
+        case HitTargetKind::PerfSliderEmitPct:
+            *out_title = PickLang(L"粒子数量比例 (PARTICLE_EMIT_PCT)", L"Particle Density (PARTICLE_EMIT_PCT)", L"Плотность частиц (PARTICLE_EMIT_PCT)");
+            *out_body = PickLang(
+                L"治满屏特效掉帧最直接！按比例削减技能/爆炸粒子发射量，同时减轻 CPU 模拟与透明叠绘压力，不影响伤害判定。",
+                L"Most direct fix for spell lag: scales all emitted particle counts without affecting skill damage or radius.",
+                L"Лучше всего снижает лаги от эффектов: уменьшает число частиц, не меняя урон и радиус умений.");
+            return;
+        case HitTargetKind::PerfHelpMaxParticles:
+        case HitTargetKind::PerfMaxParticles1500:
+        case HitTargetKind::PerfMaxParticles3000:
+        case HitTargetKind::PerfMaxParticles5000:
+        case HitTargetKind::PerfMaxParticles10000:
+            *out_title = PickLang(L"同屏粒子上限 (MAX_PARTICLES)", L"Max Active Particles (MAX_PARTICLES)", L"Лимит частиц (MAX_PARTICLES)");
+            *out_body = PickLang(
+                L"给场景同时存在的粒子总数加硬天花板。平时无感，怪海放大招叠加时强制封顶，防止 CPU 被瞬间打穿。",
+                L"Hard ceiling on simultaneous particles. Invisible in light areas, prevents sudden collapse during spell spam.",
+                L"Жёсткий потолок одновременных частиц. Спасает от просадок при массовом спаме умений.");
+            return;
+        case HitTargetKind::PerfHelpParticleFps:
+        case HitTargetKind::PerfParticleFps30:
+        case HitTargetKind::PerfParticleFps60:
+        case HitTargetKind::PerfParticleFps100:
+            *out_title = PickLang(L"粒子模拟帧率 (PARTICLEFPS)", L"Particle Sim Rate (PARTICLEFPS)", L"Частота частиц (PARTICLEFPS)");
+            *out_body = PickLang(
+                L"把粒子物理计算与主帧率解耦。高刷屏下锁 60Hz 可砍掉一半以上冗余运算；30Hz 更省 CPU，火花略显抽帧。",
+                L"Decouples particle physics from display Hz. 60Hz cuts wasted CPU work; 30Hz saves more with slight stepiness.",
+                L"Отделяет физику частиц от FPS. 60 Гц экономит CPU без потерь; 30 Гц ещё быстрее, но чуть резче.");
+            return;
+        case HitTargetKind::PerfHelpAnimFps:
+        case HitTargetKind::PerfAnimFps30:
+        case HitTargetKind::PerfAnimFps60:
+        case HitTargetKind::PerfAnimFps100:
+            *out_title = PickLang(L"怪物动画帧率 (ANIMATION_FPS · 兼容)", L"Animation Sim Rate (ANIMATION_FPS · Legacy)", L"Частота анимаций (ANIMATION_FPS · Совм.)");
+            *out_body = PickLang(
+                L"逆向实测 1.27 正式版引擎未读取此项（官方遗留空键），修改不会改变动画帧率，仅作配置文件兼容保留。",
+                L"Verified in TL2 1.27 binary: the engine registers but never reads this key. Kept for config compatibility only.",
+                L"Проверка бинарника TL2 1.27: движок не читает этот параметр. Оставлен только для совместимости конфига.");
+            return;
+        case HitTargetKind::PerfHelpShadow:
+        case HitTargetKind::PerfShadow512:
+        case HitTargetKind::PerfShadow1024:
+            *out_title = PickLang(L"动态阴影精度 (SHADOWRESOLUTION)", L"Shadow Map Size (SHADOWRESOLUTION)", L"Размер теней (SHADOWRESOLUTION)");
+            *out_body = PickLang(
+                L"原版阴影每帧执行 30 次全图高斯模糊。1024 为画质甜点，降到 512 采样量直降 75%；已禁选 2048+ 防暴跌。",
+                L"Vanilla shadows run a 30-tap Gaussian blur every frame. 1024 is the sweet spot; 512 cuts blur cost by 75%.",
+                L"Тени размываются 30-tap Гауссом каждый кадр. 1024 — оптимум; 512 снижает нагрузку на 75%.");
+            return;
+        case HitTargetKind::PerfHelpMaxFps:
+        case HitTargetKind::PerfMaxFpsKeep:
+        case HitTargetKind::PerfMaxFps60:
+        case HitTargetKind::PerfMaxFps120:
+        case HitTargetKind::PerfMaxFps144:
+        case HitTargetKind::PerfMaxFps240:
+            *out_title = PickLang(L"主画面帧率上限 (MAX_FPS / MAX_RENDER_FPS)", L"Frame Rate Cap (MAX_FPS / MAX_RENDER_FPS)", L"Лимит FPS (MAX_FPS / MAX_RENDER_FPS)");
+            *out_body = PickLang(
+                L"限制最高渲染帧率，减少空旷场景空转发热与进怪堆时的帧率落差。选择「原样」则完全不修改原文件该项。",
+                L"Caps max FPS to stabilize pacing and thermals. Choosing 'Keep' leaves your existing txt values untouched.",
+                L"Ограничивает макс. FPS для стабильности. «Как есть» не трогает текущие строки в файле.");
+            return;
+        case HitTargetKind::PerfToggleDestroyCorpse:
+            *out_title = PickLang(L"自动清理尸体 (DESTROY DEAD CORPSE)", L"Auto Cleanup Corpses (DESTROY DEAD CORPSE)", L"Очистка трупов (DESTROY DEAD CORPSE)");
+            *out_body = PickLang(
+                L"实时生效！怪物死亡并等待原版尸体停留时间结束后自动销毁（非倒地瞬间蒸发），防止久刷全图尸体堆积拖慢帧率。",
+                L"Applies live! Removes corpses automatically once the vanilla corpse delay expires (not instant), preventing late-map lag.",
+                L"Работает сразу! Удаляет трупы после стандартной задержки (не мгновенно), убирая просадки на длинных картах.");
+            return;
+        case HitTargetKind::PerfToggleHwSkinning:
+            *out_title = PickLang(L"GPU 硬件骨骼蒙皮 (ALLOW HWSKINNING)", L"GPU Hardware Skinning (ALLOW HWSKINNING)", L"GPU-скиннинг (ALLOW HWSKINNING)");
+            *out_body = PickLang(
+                L"把怪物模型变形交给显卡算。强烈建议保持开启！若被误关会退回 CPU 软件蒙皮，怪多时帧率直接崩盘。",
+                L"Offloads skeletal deformation to GPU. Strongly keep ON! Turning OFF forces CPU skinning and severe lag.",
+                L"Переносит расчёт скелетов на GPU. Обязательно держите ВКЛ., иначе CPU быстро захлебнётся.");
+            return;
+        case HitTargetKind::PerfReloadFile:
+            *out_title = PickLang(L"重新读取磁盘配置", L"Reload From Disk", L"Перечитать файл");
+            *out_body = PickLang(
+                L"放弃当前未保存修改，重新从 local_settings.txt 读取磁盘中的最新数值。",
+                L"Discards unsaved edits in this tab and re-reads current values from local_settings.txt.",
+                L"Отменяет несохранённые правки и заново читает local_settings.txt с диска.");
+            return;
+        case HitTargetKind::PerfSaveFile:
+            *out_title = PickLang(L"安全写入配置 (需重启游戏生效)", L"Save Settings (Restart Required)", L"Сохранить (нужен перезапуск)");
+            *out_body = PickLang(
+                L"原子修改 local_settings.txt（自动保留原编码和其它设置），首次保存自动备份原版，退出游戏时自动防覆盖。",
+                L"Safely updates local_settings.txt (keeps encoding & other keys), backs up original once, guards against exit overwrite.",
+                L"Безопасно обновляет local_settings.txt, создаёт резервную копию и защищает от перезаписи при выходе.");
+            return;
+        case HitTargetKind::PerfRestoreBackup:
+            *out_title = PickLang(L"还原原版配置文件", L"Restore Original Backup", L"Восстановить оригинал");
+            *out_body = PickLang(
+                L"从首次修改前自动创建的 local_settings.txt.routeb_orig.bak 逐字节恢复原版配置，重启游戏后生效。",
+                L"Restores local_settings.txt byte-for-byte from local_settings.txt.routeb_orig.bak (takes effect on restart).",
+                L"Полностью восстанавливает local_settings.txt из резервной копии (вступит в силу после перезапуска).");
+            return;
+        default:
+            *out_title = GetLiveEngineSettingsStatus().ready
+                             ? PickLang(L"引擎底层优化 (粒子与清尸支持免重启实时生效!)",
+                                        L"Engine Tuning (Particle & Corpse Live Tuning!)",
+                                        L"Движок (частицы и трупы работают сразу!)")
+                             : PickLang(L"引擎底层优化说明 (需重启生效)",
+                                        L"Engine Tuning Guide (Restart Required)",
+                                        L"Настройки движка (нужен перезапуск)");
+            *out_body = GetLiveEngineSettingsStatus().ready
+                            ? PickLang(
+                                  L"带 [实时] 标签的项直写引擎内存立刻生效！点下方「保存写入」永久保留；带 [重启] 标签的项保存后重启生效。",
+                                  L"Items tagged [Live] write directly to engine memory! Click Save to persist; [Rst] items apply after restart.",
+                                  L"Опции [Live] применяются напрямую в движок! Нажмите «Сохранить» для записи; [Рест.] — после рестарта.")
+                            : PickLang(
+                                  L"鼠标悬停在上方任意参数上，可在此查看大白话作用与副作用。点击下方「保存写入」后重启游戏生效。",
+                                  L"Hover any setting above for a plain explanation. Click 'Save' below, then restart Torchlight II to apply.",
+                                  L"Наведите курсор на любой параметр выше для пояснения. Нажмите «Сохранить» и перезапустите игру.");
+            return;
+    }
 }
 
 void ApplyEffectStrengthByIndex(int slider_idx, int pct) {
@@ -546,9 +783,9 @@ std::wstring FormatPresetSummary(const VisualConfig& cfg, UiLanguage lang) {
 
 std::vector<HitZone> BuildHitZones() {
     std::vector<HitZone> zones;
-    zones.reserve(116);
+    zones.reserve(148);
 
-    // Shared Chrome (tab = -1): Close [X], [中], [EN], [RU], TitleDrag, Top 2 Tabs
+    // Shared Chrome (tab = -1): Close [X], [中], [EN], [RU], TitleDrag, Top 3 Tabs
     zones.push_back({RECT{static_cast<LONG>(kPanelWidth - 38), 6,
                           static_cast<LONG>(kPanelWidth - 10), 32},
                      HitTargetKind::CloseButton, L"×", L"×", L"×", -1});
@@ -558,19 +795,24 @@ std::vector<HitZone> BuildHitZones() {
     zones.push_back({RECT{0, 0, static_cast<LONG>(kPanelWidth), kTitleBarHeight},
                      HitTargetKind::TitleDrag, L"", L"", L"", -1});
 
-    // Top 2-Tab Navigation Bar (y = 44..72, content width 568 = 280 + 8 + 280)
-    zones.push_back({RECT{kPaddingX, 44, 296, 72},
-                     HitTargetKind::TabLighting,
-                     L"1. 预设 · 核心画质", L"1. Presets & Core", L"1. Пресеты и графика", -1});
-    zones.push_back({RECT{304, 44, 584, 72},
-                     HitTargetKind::TabInkPresets,
-                     L"2. 调色 · 描边 · 天气", L"2. Style · Ink · Weather", L"2. Стиль · Контур · Погода", -1});
-
     // Common horizontal grid metrics inside x = 16..584 (568 px)
     const int pill3_w = 184;
     const int pill3_gap = 8;
     const int pill4_w = 136;
     const int pill4_gap = 8;
+
+    // Top 3-Tab Navigation Bar (y = 44..72, content width 568 = 3 * 184 + 2 * 8)
+    zones.push_back({RECT{kPaddingX, 44, kPaddingX + pill3_w, 72},
+                     HitTargetKind::TabLighting,
+                     L"1. 预设 · 核心画质", L"1. Presets & Core", L"1. Пресеты и графика", -1});
+    zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), 44,
+                          kPaddingX + (pill3_w + pill3_gap) + pill3_w, 72},
+                     HitTargetKind::TabInkPresets,
+                     L"2. 调色 · 描边 · 天气", L"2. Style · Ink · Weather", L"2. Стиль · Контур", -1});
+    zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), 44,
+                          kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, 72},
+                     HitTargetKind::TabEnginePerf,
+                     L"3. 引擎 · 流畅优化", L"3. Engine · Perf", L"3. Движок и FPS", -1});
 
     // ==================== TAB 0: Presets & Core Render Toggles ====================
     // Section 1: Built-in Presets (y = 104..130)
@@ -767,6 +1009,145 @@ std::vector<HitZone> BuildHitZones() {
         zones.push_back({RECT{px, 569, px + five_pill_w, 594},
                          kTimePills[i].kind, kTimePills[i].label_zh, kTimePills[i].label_en, kTimePills[i].label_ru, 1});
     }
+
+    // ==================== TAB 2: Engine Performance & Hidden local_settings.txt ====================
+    // Section 1: 3 Quick Performance Presets (y = 104..130)
+    zones.push_back({RECT{kPaddingX, 104, kPaddingX + pill3_w, 130},
+                     HitTargetKind::PerfPresetVanilla,
+                     L"原版默认", L"Vanilla", L"Оригинал", 2});
+    zones.push_back({RECT{kPaddingX + (pill3_w + pill3_gap), 104,
+                          kPaddingX + (pill3_w + pill3_gap) + pill3_w, 130},
+                     HitTargetKind::PerfPresetBalanced,
+                     L"百怪均衡 (推荐)", L"Balanced (Rec.)", L"Баланс (Рек.)", 2});
+    zones.push_back({RECT{kPaddingX + 2 * (pill3_w + pill3_gap), 104,
+                          kPaddingX + 2 * (pill3_w + pill3_gap) + pill3_w, 130},
+                     HitTargetKind::PerfPresetMaxFps,
+                     L"团战极速", L"Max FPS", L"Макс. FPS", 2});
+
+    // Section 2: Particles & Spell Throttling
+    // Row 1: Particle Emit % Slider (y = 166..193)
+    zones.push_back({RECT{kPaddingX, 166, kSliderZoneRight, 193},
+                     HitTargetKind::PerfSliderEmitPct,
+                     L"粒子数量比例 (发射率)", L"Particle Density (Emit %)", L"Плотность частиц (%)", 2});
+
+    // Row 2: Max Particles 4 pills (x = 232..584, y = 198..224)
+    const int opt_x0 = 232;
+    const int p4_w = 84;
+    const int p4_gap = 5;
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* label;
+    } kMaxPartPills[4] = {
+        {HitTargetKind::PerfMaxParticles1500, L"1500"},
+        {HitTargetKind::PerfMaxParticles3000, L"3000"},
+        {HitTargetKind::PerfMaxParticles5000, L"5000"},
+        {HitTargetKind::PerfMaxParticles10000, L"10000"},
+    };
+    for (int i = 0; i < 4; ++i) {
+        const int x = opt_x0 + i * (p4_w + p4_gap);
+        zones.push_back({RECT{x, 198, x + p4_w, 224},
+                         kMaxPartPills[i].kind, kMaxPartPills[i].label, kMaxPartPills[i].label, kMaxPartPills[i].label, 2});
+    }
+
+    // Row 3: Particle Sim FPS 3 pills (x = 232..584, y = 229..255)
+    const int p3_w = 114;
+    const int p3_gap = 5;
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* zh;
+        const wchar_t* en;
+        const wchar_t* ru;
+    } kPartFpsPills[3] = {
+        {HitTargetKind::PerfParticleFps30, L"30 Hz (极速)", L"30 Hz (Fast)", L"30 Гц (Быстр.)"},
+        {HitTargetKind::PerfParticleFps60, L"60 Hz (推荐)", L"60 Hz (Rec.)", L"60 Гц (Рек.)"},
+        {HitTargetKind::PerfParticleFps100, L"100 Hz (原版)", L"100 Hz (Std)", L"100 Гц (Станд.)"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const int x = opt_x0 + i * (p3_w + p3_gap);
+        zones.push_back({RECT{x, 229, x + p3_w, 255},
+                         kPartFpsPills[i].kind, kPartFpsPills[i].zh, kPartFpsPills[i].en, kPartFpsPills[i].ru, 2});
+    }
+
+    // Section 3: Crowd CPU & Rendering Load
+    // Row 4: Animation Sim FPS 3 pills (y = 292..318)
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* zh;
+        const wchar_t* en;
+        const wchar_t* ru;
+    } kAnimFpsPills[3] = {
+        {HitTargetKind::PerfAnimFps30, L"30 Hz (怪海)", L"30 Hz (Crowd)", L"30 Гц (Орда)"},
+        {HitTargetKind::PerfAnimFps60, L"60 Hz (推荐)", L"60 Hz (Rec.)", L"60 Гц (Рек.)"},
+        {HitTargetKind::PerfAnimFps100, L"100 Hz (原版)", L"100 Hz (Std)", L"100 Гц (Станд.)"},
+    };
+    for (int i = 0; i < 3; ++i) {
+        const int x = opt_x0 + i * (p3_w + p3_gap);
+        zones.push_back({RECT{x, 292, x + p3_w, 318},
+                         kAnimFpsPills[i].kind, kAnimFpsPills[i].zh, kAnimFpsPills[i].en, kAnimFpsPills[i].ru, 2});
+    }
+
+    // Row 5: Shadow Resolution 2 pills (x = 232..584, y = 323..349)
+    const int p2_w = 173;
+    const int p2_gap = 6;
+    zones.push_back({RECT{opt_x0, 323, opt_x0 + p2_w, 349},
+                     HitTargetKind::PerfShadow512,
+                     L"512 (省显卡)", L"512 (Fast GPU)", L"512 (Быстрее)", 2});
+    zones.push_back({RECT{opt_x0 + p2_w + p2_gap, 323, opt_x0 + 2 * p2_w + p2_gap, 349},
+                     HitTargetKind::PerfShadow1024,
+                     L"1024 (画质甜点)", L"1024 (Sweet Spot)", L"1024 (Оптимум)", 2});
+
+    // Row 6: Max FPS Cap 5 pills (x = 232..584, y = 354..380)
+    const int p5_w = 67;
+    const int p5_gap = 4;
+    const struct {
+        HitTargetKind kind;
+        const wchar_t* zh;
+        const wchar_t* en;
+        const wchar_t* ru;
+    } kMaxFpsPills[5] = {
+        {HitTargetKind::PerfMaxFpsKeep, L"原样", L"Keep", L"Как есть"},
+        {HitTargetKind::PerfMaxFps60, L"60", L"60", L"60"},
+        {HitTargetKind::PerfMaxFps120, L"120", L"120", L"120"},
+        {HitTargetKind::PerfMaxFps144, L"144", L"144", L"144"},
+        {HitTargetKind::PerfMaxFps240, L"240", L"240", L"240"},
+    };
+    for (int i = 0; i < 5; ++i) {
+        const int x = opt_x0 + i * (p5_w + p5_gap);
+        zones.push_back({RECT{x, 354, x + p5_w, 380},
+                         kMaxFpsPills[i].kind, kMaxFpsPills[i].zh, kMaxFpsPills[i].en, kMaxFpsPills[i].ru, 2});
+    }
+
+    // Row 7: Auto Destroy Dead Corpses checkbox (y = 385..412)
+    zones.push_back({RECT{kPaddingX, 385, kSliderZoneRight, 412},
+                     HitTargetKind::PerfToggleDestroyCorpse,
+                     L"自动清理怪物尸体 (DESTROY DEAD CORPSE)",
+                     L"Auto Cleanup Corpses (DESTROY DEAD CORPSE)",
+                     L"Авто-очистка трупов (DESTROY DEAD CORPSE)", 2});
+
+    // Row 8: Hardware GPU Skinning checkbox (y = 417..444)
+    zones.push_back({RECT{kPaddingX, 417, kSliderZoneRight, 444},
+                     HitTargetKind::PerfToggleHwSkinning,
+                     L"GPU 硬件骨骼蒙皮 (ALLOW HWSKINNING)",
+                     L"GPU Hardware Skinning (ALLOW HWSKINNING)",
+                     L"GPU-скиннинг скелетов (ALLOW HWSKINNING)", 2});
+
+    // Section 5: Bottom Action Buttons (y = 550..582)
+    // Hover-only label hit zones so moving the cursor over left labels updates the help card cleanly.
+    zones.push_back({RECT{kPaddingX, 198, opt_x0 - 2, 224}, HitTargetKind::PerfHelpMaxParticles, L"", L"", L"", 2});
+    zones.push_back({RECT{kPaddingX, 229, opt_x0 - 2, 255}, HitTargetKind::PerfHelpParticleFps, L"", L"", L"", 2});
+    zones.push_back({RECT{kPaddingX, 292, opt_x0 - 2, 318}, HitTargetKind::PerfHelpAnimFps, L"", L"", L"", 2});
+    zones.push_back({RECT{kPaddingX, 323, opt_x0 - 2, 349}, HitTargetKind::PerfHelpShadow, L"", L"", L"", 2});
+    zones.push_back({RECT{kPaddingX, 354, opt_x0 - 2, 380}, HitTargetKind::PerfHelpMaxFps, L"", L"", L"", 2});
+
+    zones.push_back({RECT{kPaddingX, 550, 180, 582},
+                     HitTargetKind::PerfReloadFile,
+                     L"重新读取文件", L"Reload File", L"Перечитать", 2});
+    zones.push_back({RECT{188, 550, 422, 582},
+                     HitTargetKind::PerfSaveFile,
+                     L"保存写入 (重启生效)", L"Save (Restart Req.)", L"Сохранить (Перезапуск)", 2});
+    zones.push_back({RECT{430, 550, kSliderZoneRight, 582},
+                     HitTargetKind::PerfRestoreBackup,
+                     L"还原原版备份", L"Restore Backup", L"Восст. бэкап", 2});
 
     return zones;
 }
@@ -988,6 +1369,16 @@ void DrawTextBox(HDC dc, HFONT font, COLORREF color, const RECT& r, const wchar_
     }
 }
 
+void DrawWrappedTextBox(HDC dc, HFONT font, COLORREF color, const RECT& r, const wchar_t* text) {
+    HGDIOBJ old_f = font ? ::SelectObject(dc, font) : nullptr;
+    ::SetTextColor(dc, color);
+    RECT copy = r;
+    ::DrawTextW(dc, text, -1, &copy, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+    if (old_f) {
+        ::SelectObject(dc, old_f);
+    }
+}
+
 void DrawSectionHeader(HDC dc, int y, const wchar_t* title) {
     RECT tr{kPaddingX, y, static_cast<LONG>(kPanelWidth - kPaddingX), y + 18};
     DrawTextBox(dc, g_panel.font_section, RGB(126, 200, 255), tr, title, DT_LEFT | DT_VCENTER);
@@ -1178,7 +1569,7 @@ void PaintPanelToDibLocked() {
                     DT_CENTER | DT_VCENTER);
     }
 
-    // Top 2-Tab Navigation Bar
+    // Top 3-Tab Navigation Bar
     {
         const auto draw_tab_btn = [&](HitTargetKind kind, int tab_id) {
             const size_t idx = ZoneIndexByKind(kind);
@@ -1195,6 +1586,7 @@ void PaintPanelToDibLocked() {
         };
         draw_tab_btn(HitTargetKind::TabLighting, 0);
         draw_tab_btn(HitTargetKind::TabInkPresets, 1);
+        draw_tab_btn(HitTargetKind::TabEnginePerf, 2);
     }
 
     if (g_panel.active_tab == 0) {
@@ -1361,7 +1753,7 @@ void PaintPanelToDibLocked() {
             DrawIntensitySlider(dc, sld_r, cfg.*(kSliderSpecs[static_cast<size_t>(slider_idx)].member),
                                 on, sld_hover, sld_drag);
         }
-    } else {
+    } else if (g_panel.active_tab == 1) {
         // ==================== TAB 1: Style Filter, LUT, SMAA, Ink, Curvature, Weather ====================
         // Section 1: Style Filter pills + strength slider
         DrawSectionHeader(dc, 80, PickLang(L"风格滤镜", L"Style Filter", L"Цветовой фильтр"));
@@ -1658,6 +2050,266 @@ void PaintPanelToDibLocked() {
                             r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
             }
         }
+    } else {
+        // ==================== TAB 2: Engine Performance & Hidden local_settings.txt ====================
+        EnsurePerfLoadedLocked(false);
+        const EnginePerfSettings& perf = g_panel.perf_draft;
+
+        // Section 1: Quick Presets + Sync Status Badge
+        const LiveEngineSettingsStatus live_st = GetLiveEngineSettingsStatus();
+        const bool live_ready = live_st.ready;
+        const bool need_restart_diff = PerfHasRestartOnlyDiff(perf, g_panel.perf_saved);
+        DrawSectionHeader(dc, 80, PickLang(L"一键流畅预设 (local_settings.txt)",
+                                           L"Quick Performance Presets (local_settings.txt)",
+                                           L"Пресеты производительности (local_settings.txt)"));
+        {
+            const wchar_t* badge = nullptr;
+            COLORREF badge_col = RGB(144, 178, 214);
+            if (g_panel.perf_path.empty()) {
+                badge = PickLang(L"未找到配置目录", L"Config folder not found", L"Папка не найдена");
+                badge_col = RGB(236, 120, 126);
+            } else if (g_panel.perf_dirty) {
+                if (live_ready && !need_restart_diff) {
+                    badge = PickLang(L"已实时生效 · 点保存写盘", L"Live Active · Save to Keep", L"Активно · Сохраните");
+                    badge_col = RGB(112, 232, 176);
+                } else if (live_ready) {
+                    badge = PickLang(L"实时项已生效 · 含重启项", L"Live + Restart Pending", L"Live + нужен рестарт");
+                    badge_col = RGB(248, 198, 102);
+                } else {
+                    badge = PickLang(L"未保存 · 需点下方保存", L"Unsaved · Click Save", L"Не сохранено");
+                    badge_col = RGB(248, 198, 102);
+                }
+            } else if (g_panel.perf_saved_restart_req) {
+                badge = PickLang(L"已写入 · 重启项需重启生效", L"Saved · Restart for [Rst]", L"Сохранено · Рестарт");
+                badge_col = RGB(112, 232, 176);
+            } else if (live_ready) {
+                const int live_n = CountLivePerfKeys(live_st);
+                wchar_t b_zh[64] = {}, b_en[64] = {}, b_ru[64] = {};
+                swprintf_s(b_zh, L"%d项免重启实时热生效就绪", live_n);
+                swprintf_s(b_en, L"%d Live Keys Ready", live_n);
+                swprintf_s(b_ru, L"%d Live-опц. готовы", live_n);
+                badge_col = RGB(112, 232, 176);
+                DrawTextBox(dc, g_panel.font_small, badge_col,
+                            RECT{340, 78, 584, 98}, PickLang(b_zh, b_en, b_ru), DT_RIGHT | DT_VCENTER);
+                badge = nullptr;
+            } else if (g_panel.perf_file_found) {
+                badge = PickLang(L"已同步磁盘配置", L"Synced from disk", L"Загружено с диска");
+                badge_col = RGB(144, 190, 230);
+            } else {
+                badge = PickLang(L"首次保存将新建配置", L"Will create on Save", L"Создастся при сохр.");
+                badge_col = RGB(200, 184, 134);
+            }
+            if (badge) {
+                DrawTextBox(dc, g_panel.font_small, badge_col,
+                            RECT{340, 78, 584, 98}, badge, DT_RIGHT | DT_VCENTER);
+            }
+        }
+        for (int i = 0; i < 3; ++i) {
+            const size_t z_idx = ZoneIndexByKind(
+                static_cast<HitTargetKind>(static_cast<int>(HitTargetKind::PerfPresetVanilla) + i));
+            const RECT& r = zones[z_idx].rect;
+            const bool matches = (perf == MakeEnginePerfPreset(i));
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            const COLORREF fill = matches ? RGB(36, 116, 98)
+                                          : (hovered ? RGB(38, 48, 68) : RGB(26, 32, 46));
+            const COLORREF border = matches ? RGB(98, 224, 184)
+                                            : (hovered ? RGB(92, 136, 198) : RGB(52, 62, 82));
+            DrawBorderRect(dc, r, fill, border, 6);
+            DrawTextBox(dc, matches ? g_panel.font_section : g_panel.font_body,
+                        matches ? RGB(244, 255, 250) : RGB(198, 208, 224),
+                        r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+        }
+
+        // Section 2: Particles & Spell Throttling
+        DrawSectionHeader(dc, 142, PickLang(L"粒子特效与团战限流",
+                                            L"Particle & Spell Throttling",
+                                            L"Ограничение частиц и эффектов"));
+        {
+            const size_t s_idx = ZoneIndexByKind(HitTargetKind::PerfSliderEmitPct);
+            const RECT& row_r = zones[s_idx].rect;
+            const bool hovered = (g_panel.hover_index == static_cast<int>(s_idx));
+            const bool dragging = (g_panel.active_slider_index == kSliderPerfEmitIndex);
+            DrawBorderRect(dc, row_r,
+                           (hovered || dragging) ? RGB(32, 41, 58) : RGB(24, 30, 42),
+                           (hovered || dragging) ? RGB(92, 152, 226) : RGB(56, 92, 128), 6);
+            RECT lbl_r{row_r.left + 12, row_r.top, kSliderZoneLeft - 8, row_r.bottom};
+            DrawTextBox(dc, g_panel.font_body, RGB(232, 240, 250),
+                        lbl_r,
+                        live_st.has_particle_emit ? PickLang(L"粒子数量比例 [实时]", L"Particle Density [Live]", L"Плотность частиц [Live]")
+                                                  : ZoneLabel(zones[s_idx]),
+                        DT_LEFT | DT_VCENTER);
+            const RECT sld_r{kSliderZoneLeft, row_r.top, kSliderZoneRight, row_r.bottom};
+            DrawIntensitySlider(dc, sld_r, perf.particle_emit_pct, true, hovered, dragging, 10, 100, 100);
+        }
+
+        const auto draw_option_row = [&](int y_top, int y_bot, const wchar_t* label_zh,
+                                         const wchar_t* label_en, const wchar_t* label_ru,
+                                         const HitTargetKind* kinds, const int* vals,
+                                         int count, int current_val, COLORREF act_fill, COLORREF act_border) {
+            DrawTextBox(dc, g_panel.font_body, RGB(214, 226, 242),
+                        RECT{kPaddingX + 4, y_top, 228, y_bot},
+                        PickLang(label_zh, label_en, label_ru), DT_LEFT | DT_VCENTER);
+            for (int i = 0; i < count; ++i) {
+                const size_t z_idx = ZoneIndexByKind(kinds[i]);
+                const RECT& r = zones[z_idx].rect;
+                const bool active = (current_val == vals[i]);
+                const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+                const COLORREF fill = active ? act_fill : (hovered ? RGB(38, 48, 68) : RGB(24, 30, 42));
+                const COLORREF border = active ? act_border : (hovered ? RGB(92, 136, 198) : RGB(50, 60, 80));
+                DrawBorderRect(dc, r, fill, border, 5);
+                DrawTextBox(dc, active ? g_panel.font_section : g_panel.font_small,
+                            active ? RGB(248, 252, 255) : RGB(194, 206, 224),
+                            r, ZoneLabel(zones[z_idx]), DT_CENTER | DT_VCENTER);
+            }
+        };
+
+        {
+            const HitTargetKind kKinds[4] = {
+                HitTargetKind::PerfMaxParticles1500, HitTargetKind::PerfMaxParticles3000,
+                HitTargetKind::PerfMaxParticles5000, HitTargetKind::PerfMaxParticles10000};
+            const int kVals[4] = {1500, 3000, 5000, 10000};
+            draw_option_row(198, 224,
+                            live_st.has_max_particles ? L"同屏粒子上限 [实时]" : L"同屏粒子上限 [重启]",
+                            live_st.has_max_particles ? L"Max Particles [Live]" : L"Max Particles [Rst]",
+                            live_st.has_max_particles ? L"Лимит частиц [Live]" : L"Лимит частиц [Рест.]",
+                            kKinds, kVals, 4, perf.max_particles,
+                            RGB(42, 112, 186), RGB(114, 194, 255));
+        }
+        {
+            const HitTargetKind kKinds[3] = {
+                HitTargetKind::PerfParticleFps30, HitTargetKind::PerfParticleFps60, HitTargetKind::PerfParticleFps100};
+            const int kVals[3] = {30, 60, 100};
+            draw_option_row(229, 255,
+                            live_st.has_particle_fps ? L"粒子模拟帧率 [实时]" : L"粒子模拟帧率 [重启]",
+                            live_st.has_particle_fps ? L"Particle Rate [Live]" : L"Particle Rate [Rst]",
+                            live_st.has_particle_fps ? L"Частота частиц [Live]" : L"Частота частиц [Рест.]",
+                            kKinds, kVals, 3, perf.particle_fps,
+                            RGB(42, 112, 186), RGB(114, 194, 255));
+        }
+
+        // Section 3: Crowd CPU & Rendering Load
+        DrawSectionHeader(dc, 268, PickLang(L"百怪 CPU 与渲染减负",
+                                            L"Crowd CPU & Rendering Relief",
+                                            L"Снижение нагрузки CPU и рендера"));
+        {
+            const HitTargetKind kKinds[3] = {
+                HitTargetKind::PerfAnimFps30, HitTargetKind::PerfAnimFps60, HitTargetKind::PerfAnimFps100};
+            const int kVals[3] = {30, 60, 100};
+            draw_option_row(292, 318,
+                            L"怪物动画帧率 [兼容]", L"Anim Sim Rate [Legacy]", L"Анимации [Совм.]",
+                            kKinds, kVals, 3, perf.animation_fps,
+                            RGB(38, 112, 142), RGB(98, 214, 240));
+        }
+        {
+            const HitTargetKind kKinds[2] = {HitTargetKind::PerfShadow512, HitTargetKind::PerfShadow1024};
+            const int kVals[2] = {512, 1024};
+            draw_option_row(323, 349,
+                            L"动态阴影精度 [重启]", L"Shadow Size [Rst]", L"Тени [Рест.]",
+                            kKinds, kVals, 2, perf.shadow_resolution,
+                            RGB(38, 112, 142), RGB(98, 214, 240));
+        }
+        {
+            const HitTargetKind kKinds[5] = {
+                HitTargetKind::PerfMaxFpsKeep, HitTargetKind::PerfMaxFps60, HitTargetKind::PerfMaxFps120,
+                HitTargetKind::PerfMaxFps144, HitTargetKind::PerfMaxFps240};
+            const int kVals[5] = {0, 60, 120, 144, 240};
+            draw_option_row(354, 380,
+                            L"主画面帧率上限 [重启]", L"Max FPS Cap [Rst]", L"Лимит FPS [Рест.]",
+                            kKinds, kVals, 5, perf.max_fps,
+                            RGB(118, 86, 44), RGB(236, 184, 102));
+        }
+
+        const auto draw_perf_checkbox = [&](HitTargetKind kind, bool checked,
+                                            const wchar_t* tag_zh, const wchar_t* tag_en, const wchar_t* tag_ru) {
+            const size_t z_idx = ZoneIndexByKind(kind);
+            const RECT& row_r = zones[z_idx].rect;
+            const bool hovered = (g_panel.hover_index == static_cast<int>(z_idx));
+            DrawBorderRect(dc, row_r,
+                           hovered ? RGB(32, 41, 58) : RGB(24, 30, 42),
+                           hovered ? RGB(92, 152, 226) : (checked ? RGB(48, 86, 118) : RGB(42, 49, 64)), 6);
+            const RECT box{row_r.left + 8, row_r.top + 5, row_r.left + 25, row_r.top + 22};
+            DrawBorderRect(dc, box,
+                           checked ? RGB(42, 168, 116) : RGB(20, 24, 34),
+                           checked ? RGB(105, 232, 178) : RGB(96, 110, 136), 4);
+            if (checked) {
+                DrawTextBox(dc, g_panel.font_section, RGB(245, 255, 250), box, L"✓", DT_CENTER | DT_VCENTER);
+            }
+            DrawTextBox(dc, g_panel.font_body,
+                        checked ? RGB(232, 240, 250) : RGB(156, 166, 184),
+                        RECT{row_r.left + 32, row_r.top, 434, row_r.bottom},
+                        ZoneLabel(zones[z_idx]), DT_LEFT | DT_VCENTER);
+            DrawTextBox(dc, g_panel.font_small,
+                        checked ? RGB(126, 212, 176) : RGB(144, 156, 178),
+                        RECT{436, row_r.top, row_r.right - 10, row_r.bottom},
+                        PickLang(tag_zh, tag_en, tag_ru), DT_RIGHT | DT_VCENTER);
+        };
+        draw_perf_checkbox(HitTargetKind::PerfToggleDestroyCorpse, perf.destroy_dead_corpse,
+                           live_ready ? L"[实时] 防长刷掉帧" : L"防长刷掉帧",
+                           live_ready ? L"[Live] Less lag" : L"Less late-map lag",
+                           live_ready ? L"[Live] Меньше лагов" : L"Меньше лагов");
+        draw_perf_checkbox(HitTargetKind::PerfToggleHwSkinning, perf.allow_hw_skinning,
+                           L"[重启] 推荐保持开启", L"[Rst] Keep ON", L"[Рест.] Рекомендуется");
+
+        // Section 4: Interactive Plain-Language Help Card (y = 454..540)
+        {
+            const HitTargetKind hover_kind =
+                (g_panel.hover_index >= 0 && static_cast<size_t>(g_panel.hover_index) < zones.size())
+                    ? zones[static_cast<size_t>(g_panel.hover_index)].kind
+                    : HitTargetKind::None;
+            const wchar_t* help_title = L"";
+            const wchar_t* help_body = L"";
+            GetPerfHelpForHover(hover_kind, &help_title, &help_body);
+
+            const RECT card_r{kPaddingX, 454, kSliderZoneRight, 540};
+            DrawBorderRect(dc, card_r, RGB(20, 27, 39), RGB(62, 92, 134), 6);
+            DrawTextBox(dc, g_panel.font_section, RGB(148, 212, 255),
+                        RECT{card_r.left + 12, card_r.top + 8, card_r.right - 12, card_r.top + 26},
+                        help_title, DT_LEFT | DT_VCENTER);
+            DrawWrappedTextBox(dc, g_panel.font_small, RGB(204, 216, 234),
+                               RECT{card_r.left + 12, card_r.top + 29, card_r.right - 12, card_r.bottom - 8},
+                               help_body);
+        }
+
+        // Section 5: Bottom Action Buttons (Reload / Save / Restore Backup)
+        {
+            const size_t rel_idx = ZoneIndexByKind(HitTargetKind::PerfReloadFile);
+            const bool h_rel = (g_panel.hover_index == static_cast<int>(rel_idx));
+            DrawBorderRect(dc, zones[rel_idx].rect,
+                           h_rel ? RGB(42, 54, 76) : RGB(26, 34, 48),
+                           h_rel ? RGB(104, 152, 216) : RGB(62, 76, 102), 6);
+            DrawTextBox(dc, g_panel.font_body, RGB(214, 226, 244),
+                        zones[rel_idx].rect, ZoneLabel(zones[rel_idx]), DT_CENTER | DT_VCENTER);
+
+            const size_t sav_idx = ZoneIndexByKind(HitTargetKind::PerfSaveFile);
+            const bool h_sav = (g_panel.hover_index == static_cast<int>(sav_idx));
+            const bool can_save = !g_panel.perf_path.empty();
+            const COLORREF sav_fill = !can_save
+                                          ? RGB(26, 30, 40)
+                                          : (g_panel.perf_dirty
+                                                 ? (h_sav ? RGB(46, 152, 106) : RGB(36, 128, 88))
+                                                 : (h_sav ? RGB(48, 114, 178) : RGB(36, 92, 148)));
+            const COLORREF sav_border = !can_save
+                                            ? RGB(52, 58, 72)
+                                            : (g_panel.perf_dirty ? RGB(118, 242, 186) : RGB(114, 194, 255));
+            DrawBorderRect(dc, zones[sav_idx].rect, sav_fill, sav_border, 6);
+            DrawTextBox(dc, g_panel.font_section,
+                        can_save ? RGB(246, 255, 250) : RGB(108, 118, 134),
+                        zones[sav_idx].rect,
+                        live_ready ? PickLang(L"立即应用并保存", L"Apply & Save", L"Применить и сохр.")
+                                   : ZoneLabel(zones[sav_idx]),
+                        DT_CENTER | DT_VCENTER);
+
+            const size_t bak_idx = ZoneIndexByKind(HitTargetKind::PerfRestoreBackup);
+            const bool h_bak = g_panel.perf_has_backup && (g_panel.hover_index == static_cast<int>(bak_idx));
+            DrawBorderRect(dc, zones[bak_idx].rect,
+                           !g_panel.perf_has_backup ? RGB(22, 26, 36)
+                                                    : (h_bak ? RGB(144, 62, 68) : RGB(56, 32, 38)),
+                           !g_panel.perf_has_backup ? RGB(42, 48, 62)
+                                                    : (h_bak ? RGB(236, 124, 132) : RGB(126, 76, 84)), 6);
+            DrawTextBox(dc, g_panel.font_body,
+                        !g_panel.perf_has_backup ? RGB(92, 100, 116) : RGB(246, 214, 218),
+                        zones[bak_idx].rect, ZoneLabel(zones[bak_idx]), DT_CENTER | DT_VCENTER);
+        }
     }
 
     // Bottom footer bar
@@ -1751,6 +2403,245 @@ void HandleHitClickLocked(int hit_idx) {
                 g_panel.dirty = true;
             }
             return;
+        case HitTargetKind::TabEnginePerf:
+            if (g_panel.active_tab != 2) {
+                g_panel.active_tab = 2;
+                g_panel.hover_index = -1;
+                g_panel.active_slider_index = -1;
+                EnsurePerfLoadedLocked(false);
+                g_panel.dirty = true;
+            }
+            return;
+        case HitTargetKind::PerfPresetVanilla:
+        case HitTargetKind::PerfPresetBalanced:
+        case HitTargetKind::PerfPresetMaxFps: {
+            EnsurePerfLoadedLocked(false);
+            const int idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::PerfPresetVanilla);
+            UpdatePerfDraftLocked(MakeEnginePerfPreset(idx), true);
+            const bool live_ok = GetLiveEngineSettingsStatus().ready;
+            if (idx == 0) {
+                SetStatusLocalizedLocked(
+                    live_ok ? L"已实时切换: 原版默认 (粒子/清尸已热生效，点保存写盘)" : L"已载入草稿: 原版默认 (请点下方保存写入)",
+                    live_ok ? L"Live applied: Vanilla (click Save to persist)" : L"Draft: Vanilla defaults (click Save below)",
+                    live_ok ? L"Применено: Оригинал (нажмите Сохранить)" : L"Черновик: Оригинал (нажмите Сохранить)");
+            } else if (idx == 1) {
+                SetStatusLocalizedLocked(
+                    live_ok ? L"已实时切换: 百怪均衡 (粒子/清尸已热生效，点保存写盘)" : L"已载入草稿: 百怪均衡 (请点下方保存写入)",
+                    live_ok ? L"Live applied: Balanced (click Save to persist)" : L"Draft: Balanced preset (click Save below)",
+                    live_ok ? L"Применено: Баланс (нажмите Сохранить)" : L"Черновик: Баланс (нажмите Сохранить)");
+            } else {
+                SetStatusLocalizedLocked(
+                    live_ok ? L"已实时切换: 团战极速 (粒子/清尸已热生效，阴影512需重启)" : L"已载入草稿: 团战极速 (请点下方保存写入)",
+                    live_ok ? L"Live applied: Max FPS (click Save; 512 shadow on restart)" : L"Draft: Max FPS preset (click Save below)",
+                    live_ok ? L"Применено: Макс. FPS (сохраните для записи)" : L"Черновик: Макс. FPS (нажмите Сохранить)");
+            }
+            return;
+        }
+        case HitTargetKind::PerfMaxParticles1500:
+        case HitTargetKind::PerfMaxParticles3000:
+        case HitTargetKind::PerfMaxParticles5000:
+        case HitTargetKind::PerfMaxParticles10000: {
+            static constexpr int kVals[4] = {1500, 3000, 5000, 10000};
+            const int idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::PerfMaxParticles1500);
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.max_particles = kVals[idx];
+            UpdatePerfDraftLocked(next, true);
+            const bool live_ok = GetLiveEngineSettingsStatus().has_max_particles;
+            wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+            swprintf_s(zh, live_ok ? L"同屏粒子上限已实时设为 %d (点保存永久保留)" : L"同屏粒子上限设为 %d (需点保存并重启)", kVals[idx]);
+            swprintf_s(en, live_ok ? L"Max Particles live set to %d (click Save to keep)" : L"Max Particles set to %d (click Save & restart)", kVals[idx]);
+            swprintf_s(ru, live_ok ? L"Лимит частиц: %d (применено! Сохраните)" : L"Лимит частиц: %d (сохраните и перезапустите)", kVals[idx]);
+            SetStatusLocalizedLocked(zh, en, ru);
+            return;
+        }
+        case HitTargetKind::PerfParticleFps30:
+        case HitTargetKind::PerfParticleFps60:
+        case HitTargetKind::PerfParticleFps100: {
+            static constexpr int kVals[3] = {30, 60, 100};
+            const int idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::PerfParticleFps30);
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.particle_fps = kVals[idx];
+            UpdatePerfDraftLocked(next, true);
+            const bool live_ok = GetLiveEngineSettingsStatus().has_particle_fps;
+            wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+            swprintf_s(zh, live_ok ? L"粒子模拟帧率已实时设为 %d Hz (点保存永久保留)" : L"粒子模拟帧率设为 %d Hz (需点保存并重启)", kVals[idx]);
+            swprintf_s(en, live_ok ? L"Particle Sim Rate live set to %d Hz (Save to keep)" : L"Particle Sim Rate set to %d Hz (Save & restart)", kVals[idx]);
+            swprintf_s(ru, live_ok ? L"Частота частиц: %d Гц (применено! Сохраните)" : L"Частота частиц: %d Гц (сохраните и перезапустите)", kVals[idx]);
+            SetStatusLocalizedLocked(zh, en, ru);
+            return;
+        }
+        case HitTargetKind::PerfAnimFps30:
+        case HitTargetKind::PerfAnimFps60:
+        case HitTargetKind::PerfAnimFps100: {
+            static constexpr int kVals[3] = {30, 60, 100};
+            const int idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::PerfAnimFps30);
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.animation_fps = kVals[idx];
+            UpdatePerfDraftLocked(next, false);
+            wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+            swprintf_s(zh, L"ANIMATION_FPS 草稿设为 %d Hz (注: 1.27 引擎未读取此兼容键)", kVals[idx]);
+            swprintf_s(en, L"ANIMATION_FPS set to %d Hz (Note: unused by TL2 1.27 engine)", kVals[idx]);
+            swprintf_s(ru, L"ANIMATION_FPS: %d Гц (прим.: не используется движком 1.27)", kVals[idx]);
+            SetStatusLocalizedLocked(zh, en, ru);
+            return;
+        }
+        case HitTargetKind::PerfShadow512:
+        case HitTargetKind::PerfShadow1024: {
+            const int val = (kind == HitTargetKind::PerfShadow512) ? 512 : 1024;
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.shadow_resolution = val;
+            UpdatePerfDraftLocked(next);
+            wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+            swprintf_s(zh, L"动态阴影精度设为 %d (需点保存并重启)", val);
+            swprintf_s(en, L"Shadow Resolution set to %d (Save & restart)", val);
+            swprintf_s(ru, L"Размер теней: %d (сохраните и перезапустите)", val);
+            SetStatusLocalizedLocked(zh, en, ru);
+            return;
+        }
+        case HitTargetKind::PerfMaxFpsKeep:
+        case HitTargetKind::PerfMaxFps60:
+        case HitTargetKind::PerfMaxFps120:
+        case HitTargetKind::PerfMaxFps144:
+        case HitTargetKind::PerfMaxFps240: {
+            static constexpr int kVals[5] = {0, 60, 120, 144, 240};
+            const int idx = static_cast<int>(kind) - static_cast<int>(HitTargetKind::PerfMaxFpsKeep);
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.max_fps = kVals[idx];
+            UpdatePerfDraftLocked(next);
+            if (kVals[idx] == 0) {
+                SetStatusLocalizedLocked(L"主画面帧率上限: 保持原文件设置不变",
+                                         L"Max FPS Cap: Keep existing file value",
+                                         L"Лимит FPS: оставить без изменений");
+            } else {
+                wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+                swprintf_s(zh, L"主画面帧率上限设为 %d FPS (需点保存并重启)", kVals[idx]);
+                swprintf_s(en, L"Max FPS Cap set to %d FPS (Save & restart)", kVals[idx]);
+                swprintf_s(ru, L"Лимит FPS: %d (сохраните и перезапустите)", kVals[idx]);
+                SetStatusLocalizedLocked(zh, en, ru);
+            }
+            return;
+        }
+        case HitTargetKind::PerfToggleDestroyCorpse: {
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.destroy_dead_corpse = !next.destroy_dead_corpse;
+            UpdatePerfDraftLocked(next, true);
+            const bool live_ok = GetLiveEngineSettingsStatus().ready;
+            if (next.destroy_dead_corpse) {
+                SetStatusLocalizedLocked(
+                    live_ok ? L"已实时开启: 自动清理怪物尸体 (无需重启，点保存保留)" : L"已勾选: 自动清理怪物尸体 (需点保存并重启)",
+                    live_ok ? L"Live Enabled: Auto Cleanup Corpses (click Save to keep)" : L"Checked: Auto Cleanup Corpses (Save & restart)",
+                    live_ok ? L"Вкл. сразу: Авто-очистка трупов (нажмите Сохранить)" : L"Вкл.: Авто-очистка трупов (сохраните и перезапустите)");
+            } else {
+                SetStatusLocalizedLocked(
+                    live_ok ? L"已实时关闭: 自动清理怪物尸体 (保留尸体)" : L"已取消: 自动清理怪物尸体 (保留尸体)",
+                    live_ok ? L"Live Disabled: Keep enemy corpses" : L"Unchecked: Keep enemy corpses on ground",
+                    live_ok ? L"Выкл. сразу: Оставлять трупы врагов" : L"Выкл.: Оставлять трупы врагов");
+            }
+            return;
+        }
+        case HitTargetKind::PerfToggleHwSkinning: {
+            EnginePerfSettings next = g_panel.perf_draft;
+            next.allow_hw_skinning = !next.allow_hw_skinning;
+            UpdatePerfDraftLocked(next);
+            if (next.allow_hw_skinning) {
+                SetStatusLocalizedLocked(L"已开启: GPU 硬件骨骼蒙皮 (推荐)",
+                                         L"Enabled: GPU Hardware Skinning (Recommended)",
+                                         L"Вкл.: GPU-скиннинг (рекомендуется)");
+            } else {
+                SetStatusLocalizedLocked(L"警告: 已关闭 GPU 蒙皮，怪多时 CPU 可能严重卡顿！",
+                                         L"Warning: GPU Skinning OFF may cause severe CPU lag!",
+                                         L"Внимание: отключение GPU-скиннинга замедлит CPU!");
+            }
+            return;
+        }
+        case HitTargetKind::PerfReloadFile: {
+            EnsurePerfLoadedLocked(true);
+            if (GetLiveEngineSettingsStatus().ready) {
+                ApplyLiveEnginePerfSettings(g_panel.perf_draft, g_panel.logger);
+            }
+            g_panel.dirty = true;
+            if (g_panel.perf_file_found) {
+                SetStatusLocalizedLocked(L"已重新读取 local_settings.txt 并同步实时参数",
+                                         L"Reloaded local_settings.txt & synced live values",
+                                         L"Заново загружено из local_settings.txt");
+            } else {
+                SetStatusLocalizedLocked(L"未检测到 local_settings.txt，已恢复默认预览值",
+                                         L"local_settings.txt not found; showing defaults",
+                                         L"Файл local_settings.txt не найден; показаны стандартные");
+            }
+            return;
+        }
+        case HitTargetKind::PerfSaveFile: {
+            EnsurePerfLoadedLocked(false);
+            const bool restart_diff = PerfHasRestartOnlyDiff(g_panel.perf_draft, g_panel.perf_saved);
+            const int live_applied = ApplyLiveEnginePerfSettings(g_panel.perf_draft, g_panel.logger);
+            const EnginePerfSaveResult res = SaveEnginePerfSettings(g_panel.perf_draft, nullptr, true);
+            if (res.ok) {
+                g_panel.perf_saved = SanitizeEnginePerfSettings(g_panel.perf_draft);
+                g_panel.perf_draft = g_panel.perf_saved;
+                g_panel.perf_file_found = true;
+                g_panel.perf_has_backup = HasEnginePerfBackup();
+                g_panel.perf_dirty = false;
+                g_panel.perf_saved_restart_req = restart_diff || (live_applied == 0);
+                g_panel.perf_path = res.resolved_path;
+                if (live_applied > 0 && !restart_diff) {
+                    SetStatusLocalizedLocked(L"已实时生效并保存至 local_settings.txt！(无需重启)",
+                                             L"Applied live & saved to local_settings.txt! (No restart needed)",
+                                             L"Применено сразу и сохранено! (Без перезапуска)");
+                } else if (live_applied > 0) {
+                    wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+                    swprintf_s(zh, L"%d项已实时生效并保存！(标注 [重启] 项重启生效)", live_applied);
+                    swprintf_s(en, L"%d live keys applied & saved! ([Rst] keys apply on restart)", live_applied);
+                    swprintf_s(ru, L"%d опц. применены сразу! ([Рест.] после перезапуска)", live_applied);
+                    SetStatusLocalizedLocked(zh, en, ru);
+                } else if (res.created_backup) {
+                    SetStatusLocalizedLocked(L"已保存并备份原版！重启游戏后生效 (退出自动防覆盖)",
+                                             L"Saved + original backed up! Restart game to apply",
+                                             L"Сохранено с бэкапом! Перезапустите игру");
+                } else {
+                    SetStatusLocalizedLocked(L"已写入 local_settings.txt！重启游戏后生效 (退出防覆盖)",
+                                             L"Saved to local_settings.txt! Restart game to apply",
+                                             L"Сохранено в local_settings.txt! Перезапустите игру");
+                }
+            } else {
+                SetStatusLocalizedLocked(L"保存失败: 无法写入 local_settings.txt (请检查权限/只读)",
+                                         L"Save failed: unable to write local_settings.txt",
+                                         L"Ошибка записи local_settings.txt (проверьте права)");
+            }
+            g_panel.dirty = true;
+            return;
+        }
+        case HitTargetKind::PerfRestoreBackup: {
+            if (!g_panel.perf_has_backup) {
+                SetStatusLocalizedLocked(L"暂无原版备份（首次保存修改时会自动创建）",
+                                         L"No backup yet (auto-created on first Save)",
+                                         L"Бэкапа пока нет (создаётся при первом сохранении)");
+                g_panel.dirty = true;
+                return;
+            }
+            if (RestoreEnginePerfBackup()) {
+                EnsurePerfLoadedLocked(true);
+                const int live_applied = ApplyLiveEnginePerfSettings(g_panel.perf_draft, g_panel.logger);
+                g_panel.perf_saved_restart_req = true;
+                if (live_applied > 0) {
+                    wchar_t zh[128] = {}, en[128] = {}, ru[128] = {};
+                    swprintf_s(zh, L"已还原原版备份并实时恢复 %d 项！(重启后全部复原)", live_applied);
+                    swprintf_s(en, L"Restored backup & synced %d live keys! (Restart for full restore)", live_applied);
+                    swprintf_s(ru, L"Бэкап восстановлен (%d опц. сразу, остальные после рестарта)", live_applied);
+                    SetStatusLocalizedLocked(zh, en, ru);
+                } else {
+                    SetStatusLocalizedLocked(L"已从原版备份完整还原！重启游戏后生效",
+                                             L"Restored original local_settings.txt! Restart to apply",
+                                             L"Оригинал восстановлен! Перезапустите игру");
+                }
+            } else {
+                SetStatusLocalizedLocked(L"还原失败: 无法恢复原版备份文件",
+                                         L"Restore failed: could not restore backup file",
+                                         L"Ошибка восстановления резервной копии");
+            }
+            g_panel.dirty = true;
+            return;
+        }
         case HitTargetKind::ResetStrengths: {
             for (size_t i = 0; i < kLightingSliderCount; ++i) {
                 kSliderSpecs[i].set_fn(kSliderSpecs[i].default_val);
@@ -2347,6 +3238,16 @@ LRESULT CALLBACK PanelHookWndProc(
                         swprintf_s(msg_ru, L"Время игры: %02d:00 (зафиксировано)", h);
                         SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                         g_panel.dirty = true;
+                    } else if (g_panel.active_slider_index == kSliderPerfEmitIndex) {
+                        const int pct = EmitPctFromTrackX(local_x);
+                        EnginePerfSettings next = g_panel.perf_draft;
+                        next.particle_emit_pct = pct;
+                        UpdatePerfDraftLocked(next);
+                        wchar_t msg_zh[128] = {}, msg_en[128] = {}, msg_ru[128] = {};
+                        swprintf_s(msg_zh, L"粒子数量比例设为 %d%% (需点下方保存并重启)", pct);
+                        swprintf_s(msg_en, L"Particle Density set to %d%% (Save & restart)", pct);
+                        swprintf_s(msg_ru, L"Плотность частиц: %d%% (сохраните и перезапустите)", pct);
+                        SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                     } else {
                         ApplyEffectStrengthByIndex(g_panel.active_slider_index,
                                                    PctFromTrackXForSlider(g_panel.active_slider_index, local_x));
@@ -2357,6 +3258,7 @@ LRESULT CALLBACK PanelHookWndProc(
                     swallow = true;
                 } else if (g_panel.active_slider_index >= 0 && msg == WM_LBUTTONUP) {
                     const int local_x = static_cast<int>(rt_x - g_panel.pos_x);
+                    bool should_save_visual_ini = true;
                     if (g_panel.active_slider_index == kSliderTimeIndex) {
                         const int h = HourFromTrackX(local_x);
                         SetTimeOfDayHours(h);
@@ -2369,13 +3271,27 @@ LRESULT CALLBACK PanelHookWndProc(
                         swprintf_s(msg_en, L"Game time locked at: %02d:00", h);
                         swprintf_s(msg_ru, L"Время игры зафиксировано: %02d:00", h);
                         SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
+                    } else if (g_panel.active_slider_index == kSliderPerfEmitIndex) {
+                        const int pct = EmitPctFromTrackX(local_x);
+                        EnginePerfSettings next = g_panel.perf_draft;
+                        next.particle_emit_pct = pct;
+                        UpdatePerfDraftLocked(next, true);
+                        const bool live_ok = GetLiveEngineSettingsStatus().ready;
+                        wchar_t msg_zh[128] = {}, msg_en[128] = {}, msg_ru[128] = {};
+                        swprintf_s(msg_zh, live_ok ? L"粒子数量比例已实时设为 %d%% (点保存写盘)" : L"粒子数量比例设为 %d%% (需点下方保存并重启)", pct);
+                        swprintf_s(msg_en, live_ok ? L"Particle Density live set to %d%% (Save to keep)" : L"Particle Density set to %d%% (Save & restart)", pct);
+                        swprintf_s(msg_ru, live_ok ? L"Плотность частиц: %d%% (применено!)" : L"Плотность частиц: %d%% (сохраните и перезапустите)", pct);
+                        SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
+                        should_save_visual_ini = false;
                     } else {
                         ApplyEffectStrengthByIndex(g_panel.active_slider_index,
                                                    PctFromTrackXForSlider(g_panel.active_slider_index, local_x));
                     }
                     g_panel.active_slider_index = -1;
                     need_release_capture = (::GetCapture() == hwnd);
-                    SaveConfigFileLocked(nullptr);
+                    if (should_save_visual_ini) {
+                        SaveConfigFileLocked(nullptr);
+                    }
                     swallow = true;
                 } else {
                     const int local_x = static_cast<int>(rt_x - g_panel.pos_x);
@@ -2432,6 +3348,20 @@ LRESULT CALLBACK PanelHookWndProc(
                                     SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                                     g_panel.dirty = true;
                                 }
+                            } else if (kind == HitTargetKind::PerfSliderEmitPct) {
+                                if (local_x >= kSliderTrackLeft - 8 && local_x <= kSliderTrackRight + 8) {
+                                    g_panel.active_slider_index = kSliderPerfEmitIndex;
+                                    need_set_capture = true;
+                                    const int pct = EmitPctFromTrackX(local_x);
+                                    EnginePerfSettings next = g_panel.perf_draft;
+                                    next.particle_emit_pct = pct;
+                                    UpdatePerfDraftLocked(next);
+                                    wchar_t msg_zh[128] = {}, msg_en[128] = {}, msg_ru[128] = {};
+                                    swprintf_s(msg_zh, L"粒子数量比例设为 %d%% (需点下方保存并重启)", pct);
+                                    swprintf_s(msg_en, L"Particle Density set to %d%% (Save & restart)", pct);
+                                    swprintf_s(msg_ru, L"Плотность частиц: %d%% (сохраните и перезапустите)", pct);
+                                    SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
+                                }
                             } else {
                                 HandleHitClickLocked(new_hover);
                                 if (!g_panel.open) {
@@ -2454,6 +3384,15 @@ LRESULT CALLBACK PanelHookWndProc(
                                                          L"Время игры: возвращён естественный цикл");
                                 g_panel.dirty = true;
                                 SaveConfigFileLocked(nullptr);
+                            } else if (kind == HitTargetKind::PerfSliderEmitPct) {
+                                EnginePerfSettings next = g_panel.perf_draft;
+                                next.particle_emit_pct = 100;
+                                UpdatePerfDraftLocked(next, true);
+                                const bool live_ok = GetLiveEngineSettingsStatus().ready;
+                                SetStatusLocalizedLocked(
+                                    live_ok ? L"粒子数量比例已实时重置为 100%" : L"粒子数量比例已重置为 100% (需点保存并重启)",
+                                    live_ok ? L"Particle Density live reset to 100%" : L"Particle Density reset to 100% (Save & restart)",
+                                    live_ok ? L"Плотность частиц сброшена на 100% (Live)" : L"Плотность частиц сброшена на 100%");
                             }
                         } else if (msg == WM_MOUSEWHEEL && new_hover >= 0) {
                             const HitTargetKind kind =
@@ -2498,6 +3437,21 @@ LRESULT CALLBACK PanelHookWndProc(
                                 SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                                 g_panel.dirty = true;
                                 SaveConfigFileLocked(nullptr);
+                            } else if (kind == HitTargetKind::PerfSliderEmitPct && wheel_delta != 0) {
+                                const int step = ((GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) ? 10 : 5) *
+                                                 ((wheel_delta > 0) ? 1 : -1);
+                                EnginePerfSettings next = g_panel.perf_draft;
+                                next.particle_emit_pct = (std::clamp)(next.particle_emit_pct + step, 10, 100);
+                                UpdatePerfDraftLocked(next, true);
+                                const bool live_ok = GetLiveEngineSettingsStatus().ready;
+                                wchar_t msg_zh[128] = {}, msg_en[128] = {}, msg_ru[128] = {};
+                                swprintf_s(msg_zh, live_ok ? L"粒子数量比例已实时设为 %d%% (点保存写盘)" : L"粒子数量比例设为 %d%% (需点下方保存并重启)",
+                                           g_panel.perf_draft.particle_emit_pct);
+                                swprintf_s(msg_en, live_ok ? L"Particle Density live set to %d%% (Save to keep)" : L"Particle Density set to %d%% (Save & restart)",
+                                           g_panel.perf_draft.particle_emit_pct);
+                                swprintf_s(msg_ru, live_ok ? L"Плотность частиц: %d%% (применено!)" : L"Плотность частиц: %d%% (сохраните и перезапустите)",
+                                           g_panel.perf_draft.particle_emit_pct);
+                                SetStatusLocalizedLocked(msg_zh, msg_en, msg_ru);
                             }
                         }
                     }
@@ -2764,6 +3718,17 @@ void ResetConfigPanelStateForTest() {
     g_panel.presets = {};
     g_panel.active_custom_slot = -1;
     g_panel.ini_path.clear();
+    g_panel.perf_loaded = false;
+    g_panel.perf_file_found = false;
+    g_panel.perf_has_backup = false;
+    g_panel.perf_dirty = false;
+    g_panel.perf_saved_restart_req = false;
+    g_panel.perf_path.clear();
+    g_panel.perf_saved = EnginePerfSettings{};
+    g_panel.perf_draft = EnginePerfSettings{};
+    g_panel.logger = nullptr;
+    ClearPendingEnginePerfExitGuard();
+    ResetLiveEngineSettingsForTest();
     SetStatusLocalizedLocked(kDefaultStatusZh, kDefaultStatusEn, kDefaultStatusRu);
     ApplyVisualConfigToEngine(VisualConfig{});
 }
@@ -2955,6 +3920,9 @@ bool RenderConfigPanelOverlay(
 
     {
         std::lock_guard<std::mutex> lock(g_panel.mutex);
+        if (logger) {
+            g_panel.logger = logger;
+        }
         g_panel.last_vp_w = vp_w;
         g_panel.last_vp_h = vp_h;
         ClampPanelPosLocked();
